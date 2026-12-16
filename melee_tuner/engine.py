@@ -45,6 +45,8 @@ SETTINGS = {  # nama: (default, min, max, label)
     "hotkeys":    (1, 0, 1, "Controller hotkeys (hold Back/Select)"),
     "laser_on":   (0, 0, 1, "Laser assist: B = laser, no accidental side B (BANNED in tournament)"),
     "laser_side": (300, 100, 1000, "Side B after holding the stick fully for (ms)"),
+    "ls_btn":     (-1, -1, 15, "Light shield button"),
+    "ls_level":   (0.25, 0.17, 0.54, "Light shield strength"),
     "macro_on":   (0, 0, 1, "Enable macros (BANNED in tournament/ranked)"),
     "jumpsquat":  (3, 1, 8, "Character jumpsquat for wavedash (frames)"),
 }
@@ -56,7 +58,9 @@ STATE = ["running", "connected", "slot", "vslot", "bat_type", "bat_level", "in_h
          "blocked", "leaks", "lasers",
          "rlx", "rly", "rrx", "rry", "olx", "oly", "orx", "ory",
          "rlt", "rrt", "olt", "ort", "buttons", "obuttons",
-         "lat_proc", "lat_vig", "lat_vig_max", "ctl_int", "ctl_int_min"]
+         "lat_proc", "lat_vig", "lat_vig_max", "ctl_int", "ctl_int_min"] \
+    + [f"p{i}" for i in range(16)] + [f"d{i}" for i in range(16)]      # per button: presses, double clicks
+BOUNCE_MS = 25      # a new press this soon after the release is the switch, not the finger
 SI = {k: i for i, k in enumerate(STATE)}
 
 HIST = 2000  # 2 detik, 1 sampel/ms: raw lx, out lx, raw ly, out ly
@@ -184,6 +188,7 @@ def engine_main(settings, state, hist, hidx, events, stop, remap):
     put("running", 1)
     rm = Remapper()
     laser = LaserAssist()
+    btn_prev, btn_up = 0, [-1e9] * 16
     notch_key, notch_list = None, []
     proc_us = []
     vig_us = []
@@ -285,7 +290,22 @@ def engine_main(settings, state, hist, hidx, events, stop, remap):
             out["rx"], out["ry"] = shape_gate(rx, ry, gm, gd)
             olt = shape_trigger(g.bLeftTrigger, S("trig_full"), S("trig_dead"))
             ort = shape_trigger(g.bRightTrigger, S("trig_full"), S("trig_dead"))
-            obtn, olt, ort = rm.apply(g.wButtons, olt, ort, remap, S("macro_on") >= 0.5, S("jumpsquat"), t)
+            changed = g.wButtons ^ btn_prev
+            if changed:
+                for bi in range(16):
+                    if changed >> bi & 1:
+                        if g.wButtons >> bi & 1:
+                            state[SI["p0"] + bi] += 1
+                            if t - btn_up[bi] < BOUNCE_MS:
+                                state[SI["d0"] + bi] += 1
+                        else:
+                            btn_up[bi] = t
+                btn_prev = g.wButtons
+            src, lsb = g.wButtons, int(S("ls_btn"))
+            if lsb >= 0 and src >> lsb & 1:
+                src &= ~(1 << lsb)            # this button is only light shield now
+                ort = max(ort, int(S("ls_level") * 255 + 0.5))
+            obtn, olt, ort = rm.apply(src, olt, ort, remap, S("macro_on") >= 0.5, S("jumpsquat"), t)
             if S("hotkeys") >= 0.5 and g.wButtons & 0x0020:
                 obtn &= ~0xF01F   # Back held: hotkey combo, keep A/B/X/Y/Start/D-pad out of the game
             if S("laser_on") >= 0.5:

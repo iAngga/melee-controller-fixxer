@@ -31,7 +31,7 @@ from .engine import BAT_TYPES, HIST, SETTINGS, SI, SKEYS, engine_main
 from .gate import GATE_NAMES, NOTCH_PRESETS, gate_radius, notches_from
 from .remap_macro import (BITS, LT_FULL, MACRO_SH, MACRO_WD, REMAP_LEN, RT_FULL,
                           GC_FACE, default_remap, to_gc)
-from .trainer import Trainer, TrainerHistory
+from .trainer import Trainer, TrainerHistory, show_angle
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, "data")
@@ -60,9 +60,6 @@ GROUPS = [("Snapback filter", ["filter_on", "window_ms", "intent", "fast_ms", "c
           ("Laser assist (Falco / Fox)", ["laser_on", "laser_side"]),
           ("Controller hotkeys", ["hotkeys", "_hotkey_help"]),
           ("Macros (banned in tournament / ranked)", ["macro_on", "jumpsquat"])]
-HOTKEY_HELP = ("Hold Back/Select, then press:  A = snapback filter on/off · B = next notch preset · "
-               "X = undo · Y = notches on/off · Start = overlay · D-pad ↑ = laser assist · D-pad ←/→ = character profile. "
-               "While Back is held those buttons are not sent to the game.")
 PRESET_CYCLE = list(NOTCH_PRESETS) + ["Off"]
 
 QSS = f"""
@@ -487,6 +484,11 @@ class PadView(QWidget):
                     gr = gate_radius(th, gm, gd)
                     p.drawLine(QPointF(cx + r * 0.72 * math.cos(th), cy - r * 0.72 * math.sin(th)),
                                QPointF(cx + r * gr * math.cos(th), cy - r * gr * math.sin(th)))
+            tr = self.w.trainer
+            if tr.active and tr.ff_target is not None and not tr.ff_wait:
+                th = math.radians(tr.ff_target)
+                p.setPen(QPen(QColor("#ff8fbf"), 4, Qt.SolidLine, Qt.RoundCap))
+                p.drawLine(QPointF(cx, cy), QPointF(cx + r * math.cos(th), cy - r * math.sin(th)))
         p.setPen(QPen(QColor("#262b38"), 1))
         p.drawLine(QPointF(cx - r, cy), QPointF(cx + r, cy))
         p.drawLine(QPointF(cx, cy - r), QPointF(cx, cy + r))
@@ -590,10 +592,12 @@ class PolarView(QWidget):
 
 
 class HistoryChart(QWidget):
-    COLORS = {"Wavedash": OUT, "Shield drop": GOLD, "Tilt / smash": "#a99dff", "Dashback": OK}
+    COLORS = {"Wavedash": OUT, "Shield drop": GOLD, "Tilt / smash": "#a99dff", "Dashback": OK,
+              "Pivot laser": RAW, "Firefox angle": "#ff8fbf"}
 
-    def __init__(self):
+    def __init__(self, colors=None):
         super().__init__()
+        self.colors = colors or self.COLORS
         self.series = {}
         self.setMinimumHeight(170)
 
@@ -616,7 +620,7 @@ class HistoryChart(QWidget):
             return
         xs = {d: l + (W - l - r) * (i / max(1, len(days) - 1)) for i, d in enumerate(days)}
         for name, ser in self.series.items():
-            col = QColor(self.COLORS.get(name, FG))
+            col = QColor(self.colors.get(name, FG))
             path = QPainterPath()
             for i, (d, pct, _n) in enumerate(ser):
                 pt = QPointF(xs[d], t + (H - t - b) * (1 - pct / 100))
@@ -702,10 +706,11 @@ class Overlay(QWidget):
 
 
 # ---------------------------------------------------------------- main window
-from .ui_safety import SafetyMixin  # noqa: E402  (needs the helpers above)
+from .ui_safety import SafetyMixin  # noqa: E402  (these need the helpers above)
+from .ui_controller import ControllerMixin  # noqa: E402
 
 
-class Main(SafetyMixin, QMainWindow):
+class Main(ControllerMixin, SafetyMixin, QMainWindow):
     def __init__(self, start_hidden=False):
         super().__init__()
         self.setWindowTitle("Melee Tuner")
@@ -861,7 +866,8 @@ class Main(SafetyMixin, QMainWindow):
             self.pages[name] = self.stack.count() - 1
 
         add_page("Home", "⌂", self.scroll(self.build_home()))
-        add_page("Setup", "◎", self.scroll(self.build_calibration()))
+        add_page("Setup", "◎", self.inner_tabs([("Calibrate", self.build_calibration()),
+                                                ("Button test", self.build_buttons())]))
         add_page("Tuning", "⚙", self.scroll(self.build_tuning()))
         add_page("Profiles", "☰", self.inner_tabs([("Characters", self.build_profiles()),
                                                    ("Remap && Dolphin", self.build_remap()),
@@ -1196,7 +1202,7 @@ class Main(SafetyMixin, QMainWindow):
 
     def build_setting(self, lay, k):
         if k == "_hotkey_help":
-            lay.addWidget(label(HOTKEY_HELP, "dim", True))
+            lay.addWidget(label("Choose what each combination does in Profiles → Remap & Dolphin.", "dim", True))
             return
         if k == "_presets":
             lay.addWidget(label("Presets: click to apply, then fine-tune below", "dim"))
@@ -1304,7 +1310,11 @@ class Main(SafetyMixin, QMainWindow):
                            ("Tilt / smash", "From neutral: reaching 0.8 within 2 frames = smash, otherwise tilt. "
                                             "Pick a drill target to get a success rate."),
                            ("Dashback", "Dash one way, then the other. No frame may sit in the opposite "
-                                        "tilt zone on the way.")):
+                                        "tilt zone on the way."),
+                           ("Pivot laser", "Dash, turn the stick the other way, jump, then B. Counts a side B or a "
+                                           "B pressed during jumpsquat as a miss."),
+                           ("Firefox angle", "Press Show target, hold the stick at that angle on the rim until it "
+                                             "is graded (3° tolerance), then let go for the next one.")):
             c, cl = card(name)
             cl.addWidget(label(hint, "dim", True))
             row = QHBoxLayout()
@@ -1317,6 +1327,9 @@ class Main(SafetyMixin, QMainWindow):
             dots = label("")
             dots.setStyleSheet("font-size:12pt; letter-spacing:2px;")
             cl.addWidget(dots)
+            if name == "Firefox angle":
+                self.ff_btn = button("Show target", self.ff_toggle)
+                cl.addWidget(self.ff_btn)
             if name == "Tilt / smash":
                 r = QHBoxLayout()
                 self.ts_group = QButtonGroup(self)
@@ -1333,11 +1346,11 @@ class Main(SafetyMixin, QMainWindow):
         c, cl = card("Progress (success rate per day)")
         self.hist_chart = HistoryChart()
         cl.addWidget(self.hist_chart)
-        legend = QHBoxLayout()
-        for n, col in HistoryChart.COLORS.items():
+        legend = QGridLayout()
+        for li, (n, col) in enumerate(HistoryChart.COLORS.items()):
             l = QLabel(f"● {n}")
             l.setStyleSheet(f"color:{col}; font-size:9pt;")
-            legend.addWidget(l)
+            legend.addWidget(l, li // 3, li % 3)
         cl.addLayout(legend)
         lay.addWidget(c)
         self.refresh_history_chart()
@@ -1403,9 +1416,12 @@ class Main(SafetyMixin, QMainWindow):
                 cb.addItem(n, bit)
             cb.activated.connect(lambda _i, slot=slot, cb=cb: self.set_remap(slot, cb.currentData()))
             grid.addWidget(cb, r, 1)
+            grid.addWidget(self.listen_button(slot), r, 2)
             self.combos[slot] = cb
         cl.addLayout(grid)
         lay.addWidget(c)
+        lay.addWidget(self.light_shield_card())
+        lay.addWidget(self.hotkey_card())
         self.add_dolphin_cards(lay)
         c, cl = card("Macros")
         self.adv_only = getattr(self, "adv_only", []) + [c]
@@ -1596,6 +1612,7 @@ class Main(SafetyMixin, QMainWindow):
         if b:
             b.setChecked(True)
         self.sync_quick()
+        self.sync_light_shield()
 
     def snapshot(self):
         return tuple(self.settings[i] for i in range(len(SKEYS)))
@@ -1685,7 +1702,7 @@ class Main(SafetyMixin, QMainWindow):
         for i, k in enumerate(SKEYS):
             if k in data:
                 self.settings[i] = float(data[k])
-            elif k in ("laser_on", "laser_side", "notch_ffs", "ffs_x"):   # older profile: never inherit these from the previous character
+            elif k in ("laser_on", "laser_side", "notch_ffs", "ffs_x", "ls_btn", "ls_level"):   # older profile: never inherit these from the previous character
                 self.settings[i] = float(SETTINGS[k][0])
 
     def save_profile(self):
@@ -1788,6 +1805,17 @@ class Main(SafetyMixin, QMainWindow):
         self.add_log("ok", f"Profile active: {name}")
 
     # ---------- trainer ----------
+    def ff_toggle(self):
+        t = self.trainer
+        if t.ff_target is None:
+            t.new_target()
+            if not t.active:
+                self.trainer_toggle()
+        else:
+            t.ff_target = None
+        self.ff_btn.setText("Show target" if t.ff_target is None else "Hide target")
+        self.update_trainer_ui()
+
     def trainer_toggle(self):
         on = not self.trainer.active
         self.trainer.set_active(on)
@@ -1808,7 +1836,10 @@ class Main(SafetyMixin, QMainWindow):
         for name, (rate, info, dots) in self.drill_ui.items():
             d = self.trainer.drills[name]
             rate.setText(f"{d.rate:.0f}%" if d.total else "–")
-            if name == "Tilt / smash" and self.trainer.want_smash is None and d.last:
+            if name == "Firefox angle" and self.trainer.ff_target is not None and self.trainer.active:
+                info.setText(("Let go of the stick…   " if self.trainer.ff_wait else
+                              f"TARGET: {show_angle(self.trainer.ff_target)}   ") + d.last)
+            elif name == "Tilt / smash" and self.trainer.want_smash is None and d.last:
                 n = self.trainer.tally
                 rate.setText("–")
                 info.setText(f"{n['tilt']} tilt · {n['smash']} smash   last: {d.last}   (not graded)")
@@ -2158,39 +2189,6 @@ class Main(SafetyMixin, QMainWindow):
         return "custom"
 
     # ---------- hotkeys ----------
-    def on_hotkey(self, key):
-        if self.S("hotkeys") < 0.5:
-            return
-        if key == "A":
-            self.push_undo()
-            self.set("filter_on", 0 if self.S("filter_on") >= 0.5 else 1)
-            msg = "Snapback filter " + ("ON" if self.S("filter_on") >= 0.5 else "OFF")
-        elif key == "B":
-            cur = self.current_preset_name() if self.S("notch_on") >= 0.5 else "Off"
-            nxt = PRESET_CYCLE[(PRESET_CYCLE.index(cur) + 1) % len(PRESET_CYCLE)] if cur in PRESET_CYCLE else PRESET_CYCLE[0]
-            self.apply_notch_preset(nxt)
-            msg = f"Notches: {nxt}"
-        elif key == "X":
-            self.undo()
-            msg = "Undo"
-        elif key == "Y":
-            self.push_undo()
-            self.set("notch_on", 0 if self.S("notch_on") >= 0.5 else 1)
-            msg = "Notches " + ("ON" if self.S("notch_on") >= 0.5 else "OFF")
-        elif key == "UP":
-            self.set_laser(self.S("laser_on") < 0.5)
-            msg = "Laser assist " + ("ON" if self.S("laser_on") >= 0.5 else "OFF")
-        elif key == "START":
-            self.toggle_overlay()
-            return
-        else:
-            return
-        self.sync_ui()
-        self.overlay.show_flash(msg)
-        self.add_log("change", f"Hotkey: {msg}")
-        if not self.overlay.isVisible() and not self.isActiveWindow():
-            toast("Melee Tuner", msg)
-
     # ---------- trainer history ----------
     def commit_history(self):
         self.history.commit(self.trainer, time.strftime("%Y-%m-%d"))
@@ -2380,8 +2378,12 @@ class Main(SafetyMixin, QMainWindow):
     # ---------- timers ----------
     def fast_tick(self):
         s = self.state
-        self.trainer.frame(s[SI["olx"]], s[SI["oly"]], s[SI["olt"]], s[SI["ort"]])
+        self.trainer.jumpsquat = int(self.S("jumpsquat"))
+        self.trainer.frame(s[SI["olx"]], s[SI["oly"]], s[SI["olt"]], s[SI["ort"]],
+                           to_gc(int(s[SI["obuttons"]])), s[SI["rlx"]])
         step = self.combo.update(s[SI["buttons"]])
+        if self.listen_step(int(s[SI["buttons"]])):
+            return                     # waiting for a button to remap: do not run hotkeys
         if self.combo.last_hotkey:
             self.on_hotkey(self.combo.last_hotkey)
         if self.tuner:
@@ -2431,6 +2433,7 @@ class Main(SafetyMixin, QMainWindow):
                          f"≈ {(1000 / ci if ci else 0):.0f} Hz\n"
                          f"Engine loop        : {int(s[SI['loop_hz']])} Hz")
         self.update_trainer_ui()
+        self.update_buttons()
         self.update_home()
         self.pad.update()
         self.graph.update()

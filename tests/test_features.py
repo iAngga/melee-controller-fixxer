@@ -110,9 +110,6 @@ class CalibrationTests(unittest.TestCase):
         self.assertIsNone(analyze_spin(pts[:20])["reach"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class LegalityTests(unittest.TestCase):
     def test_snap_and_macro_flags(self):
@@ -139,3 +136,48 @@ class ShieldDropCoordTests(unittest.TestCase):
         ox, oy = snap_notches2(*shape_gate(math.cos(th), math.sin(th), GATE_OCTAGON), ns, 4)
         self.assertAlmostEqual(oy, -0.675, places=3)
         self.assertAlmostEqual(ox, 0.725, delta=0.03)
+
+
+class NewDrillTests(unittest.TestCase):
+    B, X = 0x2000, 0x4000
+
+    def pivot(self, x_at_b, frames, raw=None):
+        t = practicing()
+        for _ in range(3):
+            t.frame(-1, 0, 0, 0)
+        t.frame(0, 0, 0, 0)
+        t.frame(0.5, 0, 0, 0)
+        t.frame(0.9, 0, 0, 0, self.X)
+        for _ in range(frames - 1):
+            t.frame(0.9, 0, 0, 0)
+        t.frame(x_at_b, 0, 0, 0, self.B, raw)
+        return t.drills["Pivot laser"]
+
+    def test_pivot_laser(self):
+        self.assertEqual((self.pivot(0.2, 8).ok, self.pivot(0.9, 8).ok, self.pivot(0.2, 3).ok), (1, 0, 0))
+        self.assertIn("side B", self.pivot(0.9, 8).last)
+        self.assertIn("saved", self.pivot(0.55, 8, raw=0.95).last)
+
+    def test_plain_laser_is_not_a_pivot_laser(self):
+        t = practicing()
+        t.frame(0, 0, 0, 0, self.X)
+        for _ in range(8):
+            t.frame(0, 0, 0, 0)
+        t.frame(0, 0, 0, 0, self.B)
+        self.assertEqual(t.drills["Pivot laser"].total, 0)
+
+    def test_firefox_angle(self):
+        import math
+        t = practicing()
+        for target, held, ok in ((20, 21, 1), (110, 116, 0)):
+            t.ff_target, t.ff_wait = target, False
+            for _ in range(12):
+                t.frame(math.cos(math.radians(held)), math.sin(math.radians(held)), 0, 0)
+            d = t.drills["Firefox angle"]
+            self.assertEqual((d.history[-1], d.total), (bool(ok), 1 if ok else 2))
+            t.frame(0, 0, 0, 0)
+            self.assertNotEqual(t.ff_target, target)
+
+
+if __name__ == "__main__":
+    unittest.main()

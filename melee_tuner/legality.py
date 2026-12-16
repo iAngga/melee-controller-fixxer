@@ -35,6 +35,9 @@ def check(S, notch_count):
         else:
             r.append((BAD, name, f"{S(key):g} deg = {units:.1f} units per side; the 2024 proposal allows "
                                  f"6 (about {SAFE_SNAP_DEG:.1f} deg)."))
+    if (S("ls_btn") if S("ls_btn") is not None else -1) >= 0:
+        r.append((WARN, "Light shield button", "A button that sends a fixed analog trigger value. Common on box "
+                                               "controllers; ask your TO for a pad."))
     if S("notch_on") >= 0.5:
         st = OK if notch_count <= 16 else BAD
         r.append((st, "Virtual notches", f"{notch_count} notches, angle-only and static "

@@ -67,6 +67,9 @@ class CharacterStore:
 
 HOTKEYS = {0x1000: "A", 0x2000: "B", 0x4000: "X", 0x8000: "Y", 0x0010: "START",
            0x0001: "UP", 0x0002: "DOWN"}
+# what each Back + button does unless the user changes it
+DEFAULT_ACTIONS = {"A": "filter", "B": "notch_next", "X": "undo", "Y": "notch", "START": "overlay",
+                   "UP": "laser", "DOWN": "none"}
 
 
 class ComboWatcher:
