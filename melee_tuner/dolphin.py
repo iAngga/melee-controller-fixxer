@@ -5,10 +5,11 @@ filtering, and outputs 1.0 = Melee's full 80 units. Dolphin maps 1.0 to 127 * ra
 and Melee reads (raw - 128) / 80. So radius 63 (80/127) makes the tuner's units equal
 Melee's units, and Dolphin's own dead zone must be 0 to avoid processing twice.
 """
+import ctypes
 import os
 import shutil
-import subprocess
 import time
+from ctypes import wintypes
 
 APPDATA = os.environ.get("APPDATA", "")
 CANDIDATES = [
@@ -38,13 +39,32 @@ def found_configs():
     return [(name, p) for name, p in CANDIDATES if os.path.exists(p)]
 
 
+class _PE32(ctypes.Structure):
+    _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("pid", wintypes.DWORD),
+                ("heap", ctypes.c_size_t), ("module", wintypes.DWORD), ("threads", wintypes.DWORD),
+                ("ppid", wintypes.DWORD), ("pri", ctypes.c_long), ("flags", wintypes.DWORD),
+                ("exe", ctypes.c_wchar * 260)]
+
+
 def dolphin_running():
+    """Asks Windows directly (about 1 ms), so it can be polled while a game runs."""
+    k = ctypes.WinDLL("kernel32")
+    k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    for f in (k.Process32FirstW, k.Process32NextW):
+        f.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PE32)]
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    snap = k.CreateToolhelp32Snapshot(2, 0)
+    e = _PE32(dwSize=ctypes.sizeof(_PE32))
+    names = {p.lower() for p in DOLPHIN_PROCS}
     try:
-        out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True,
-                             creationflags=0x08000000).stdout
-    except OSError:
-        return False
-    return any(f'"{p}"' in out for p in DOLPHIN_PROCS)
+        ok = k.Process32FirstW(snap, ctypes.byref(e))
+        while ok:
+            if e.exe.lower() in names:
+                return True
+            ok = k.Process32NextW(snap, ctypes.byref(e))
+    finally:
+        k.CloseHandle(snap)
+    return False
 
 
 def _num(v):

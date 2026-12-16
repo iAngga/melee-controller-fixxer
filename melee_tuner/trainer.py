@@ -139,9 +139,14 @@ class TrainerHistory:
     """Per-day totals per drill, stored as JSON: {"2026-12-12": {"Wavedash": [ok, total], ...}}."""
 
     def __init__(self, path):
+        self.path = path
+        self.saved = {}          # drill -> (ok, total) already added today
+        self.reload()
+
+    def reload(self):
         import json
         import os
-        self.path = path
+        path = self.path
         self.data = {}
         if os.path.exists(path):
             try:
@@ -149,7 +154,6 @@ class TrainerHistory:
                     self.data = json.load(f)
             except (OSError, ValueError):
                 self.data = {}
-        self.saved = {}          # drill -> (ok, total) already added today
 
     def commit(self, trainer, day):
         import json

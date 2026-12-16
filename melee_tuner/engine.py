@@ -53,7 +53,7 @@ NOTCH_KEYS = ["notch_diag", "notch_wd", "wd_y", "notch_sd", "sd_y", "notch_ff", 
               "notch_cust", "notch_ang", "gate_mode", "oct_diag", "notch_md", "md_x", "notch_ffs", "ffs_x"]
 
 STATE = ["running", "connected", "slot", "vslot", "bat_type", "bat_level", "in_hz", "loop_hz",
-         "blocked", "leaks",
+         "blocked", "leaks", "lasers",
          "rlx", "rly", "rrx", "rry", "olx", "oly", "orx", "ory",
          "rlt", "rrt", "olt", "ort", "buttons", "obuttons",
          "lat_proc", "lat_vig", "lat_vig_max", "ctl_int", "ctl_int_min"]
@@ -322,7 +322,7 @@ def engine_main(settings, state, hist, hidx, events, stop, remap):
             state[SI["olt"]], state[SI["ort"]] = olt / 255, ort / 255
             state[SI["buttons"]] = g.wButtons
             state[SI["obuttons"]] = obtn
-            state[SI["blocked"]], state[SI["leaks"]] = blocked, leaks
+            state[SI["blocked"]], state[SI["leaks"]], state[SI["lasers"]] = blocked, leaks, laser.count
 
             ms = int(t)
             if ms != last_hist_ms:

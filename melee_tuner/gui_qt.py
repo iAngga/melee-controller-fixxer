@@ -702,7 +702,10 @@ class Overlay(QWidget):
 
 
 # ---------------------------------------------------------------- main window
-class Main(QMainWindow):
+from .ui_safety import SafetyMixin  # noqa: E402  (needs the helpers above)
+
+
+class Main(SafetyMixin, QMainWindow):
     def __init__(self, start_hidden=False):
         super().__init__()
         self.setWindowTitle("Melee Tuner")
@@ -736,6 +739,8 @@ class Main(QMainWindow):
         self.obs = InputDisplayServer(self.obs_state)
         self.overlay = Overlay(self)
         self.load_profile(silent=True)
+        self.init_history()
+        self.init_sessions()
         self.build()
         self.build_tray()
         self.build_activation_server()
@@ -859,7 +864,8 @@ class Main(QMainWindow):
         add_page("Setup", "◎", self.scroll(self.build_calibration()))
         add_page("Tuning", "⚙", self.scroll(self.build_tuning()))
         add_page("Profiles", "☰", self.inner_tabs([("Characters", self.build_profiles()),
-                                                   ("Remap && Dolphin", self.build_remap())], key="profiles_tabs"))
+                                                   ("Remap && Dolphin", self.build_remap()),
+                                                   ("History", self.build_versions())], key="profiles_tabs"))
         add_page("Practice", "▶", self.inner_tabs([("Trainer", self.build_trainer()),
                                                    ("Replays", self.build_replays())]))
         add_page("System", "≡", self.scroll(self.build_system()))
@@ -990,14 +996,15 @@ class Main(QMainWindow):
                 ("▶  Practice", lambda: self.goto("Practice"), None),
                 ("⇪  Export report", self.export_report, None),
                 ("◫  Toggle overlay", lambda: self.toggle_overlay(), None),
-                ("✔  Make tournament-safe", self.make_safe, None)]
+                (None, None, None)]
         for i, (t, cb, kind) in enumerate(acts):
-            b = button(t, cb, kind)
+            b = button(t, cb, kind) if t else self.tourney_button()
             self.qa_widgets.append(b)
             g.addWidget(b, i // 2, i % 2)
         self.qa_grid = g
         cl.addLayout(g)
         lay.addWidget(c)
+        lay.addWidget(self.session_card())
         c, cl = card("Activity log")
         self.log = QListWidget()
         self.log.setWordWrap(True)
@@ -1098,6 +1105,9 @@ class Main(QMainWindow):
         self.add_log("change", f"Snapback fix: {name}")
 
     def set_laser(self, on):
+        if on and self.tourney_on():
+            self.add_log("info", "Laser assist stays off in tournament mode.")
+            on = False
         self.push_undo()
         self.set("laser_on", int(on))
         self.sync_ui()
@@ -1484,7 +1494,7 @@ class Main(QMainWindow):
         self.legal_lbl = label("", wrap=True)
         self.legal_lbl.setTextFormat(Qt.RichText)
         cl.addWidget(self.legal_lbl)
-        cl.addWidget(button("Make tournament-safe", self.make_safe, "primary"))
+        cl.addWidget(self.tourney_button())
         lay.addWidget(c)
         c, cl = card("Latency (live)")
         self.lat = label("")
@@ -1533,6 +1543,7 @@ class Main(QMainWindow):
         cl.addWidget(label("The overlay shows over Dolphin in windowed or borderless fullscreen, not exclusive "
                            "fullscreen.", "dim", True))
         lay.addWidget(c)
+        lay.addWidget(self.backup_card())
         c, cl = card("Folders")
         row = QHBoxLayout()
         for txt, path in (("Project", ROOT), ("Logs", LOGDIR), ("Exports", EXPORTS)):
@@ -1755,10 +1766,15 @@ class Main(QMainWindow):
             data = self.chars.load(name)
         except OSError:
             return
+        tourney = self.tourney_on()
+        if tourney:                       # store the real settings in the old profile, not the safe ones
+            self.set_tourney(False, quiet=True)
         if self.active_char and self.active_char != name:
             self.chars.save(self.active_char, self.settings_dict(), list(self.remap))
         self.push_undo()
         self.apply_settings_dict(data["settings"])
+        if tourney:
+            self.set_tourney(True, quiet=True)
         if len(data.get("remap", [])) == REMAP_LEN:
             for i, v in enumerate(data["remap"]):
                 self.remap[i] = int(v)
@@ -2260,14 +2276,6 @@ class Main(QMainWindow):
         self.legal_badge.setText(f"✖ Ruleset: {bad} issue{'s' * (bad != 1)}" if bad else "✔ Ruleset OK")
         self.legal_badge.setStyleSheet(f"color:{WARN if bad else OK};")
 
-    def make_safe(self):
-        self.push_undo()
-        vals = legality.tournament_safe_values(self.S)
-        for k, v in vals.items():
-            self.set(k, v)
-        self.sync_ui()
-        self.add_log("change", "Tournament-safe applied: " + (", ".join(f"{k}={v:g}" for k, v in vals.items()) or "nothing to change"))
-
     # ---------- system ----------
     def set_autostart(self, on):
         try:
@@ -2392,6 +2400,8 @@ class Main(QMainWindow):
         except queue.Empty:
             pass
         self.track_changes()
+        self.history_tick()
+        self.session_tick()
         self.update_legal()
         self.check_dolphin_sync()
         self.check_reconnect()
