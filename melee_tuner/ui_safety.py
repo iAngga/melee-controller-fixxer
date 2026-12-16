@@ -210,6 +210,7 @@ class SafetyMixin:
             self.on_session_end(done)
 
     def on_session_end(self, _summary):
+        self.trend_scan()
         if self.advice_run():
             self.add_log("info", "Snapback check has a suggestion: see Tuning.")
 

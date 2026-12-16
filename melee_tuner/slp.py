@@ -12,6 +12,7 @@ Stats per player (followers like Nana skipped):
 - L-cancel: the post-frame L-cancel flag on aerial landing (1 = success, 2 = miss).
 - Stick: share of frames in tilt zone vs smash zone (x axis).
 """
+import json
 import math
 import os
 import struct
@@ -151,5 +152,127 @@ def recent_replays(folder, limit=30):
     return sorted(files, key=os.path.getmtime, reverse=True)[:limit]
 
 
+# ---------------------------------------------------------------- who is playing
+# Game Start uses the external (character select) id, not the internal one in post-frame events.
+EXT_CHARS = ["Captain Falcon", "Donkey Kong", "Fox", "Mr. Game & Watch", "Kirby", "Bowser", "Link", "Luigi",
+             "Mario", "Marth", "Mewtwo", "Ness", "Peach", "Pikachu", "Ice Climbers", "Jigglypuff", "Samus",
+             "Yoshi", "Zelda", "Sheik", "Falco", "Young Link", "Dr. Mario", "Roy", "Pichu", "Ganondorf"]
+
+
+def game_start(path):
+    """{port: {"char", "code", "human"}} from the first event. Works on a game still being played."""
+    with open(path, "rb") as f:
+        data = f.read(16384)
+    i = data.find(b"raw[$U#l")
+    raw = data[i + 12:] if i >= 0 else b""
+    if len(raw) < 2 or raw[0] != 0x35:
+        raise ValueError("no game start yet")
+    sizes = {raw[j]: struct.unpack(">H", raw[j + 1:j + 3])[0] for j in range(2, 1 + raw[1], 3)}
+    p = raw[1 + raw[1]:]
+    if not p or p[0] != 0x36 or len(p) < 1 + sizes[0x36]:
+        raise ValueError("no game start yet")
+    p = p[:1 + sizes[0x36]]
+    out = {}
+    for k in range(4):
+        kind, char = p[0x66 + 0x24 * k], p[0x65 + 0x24 * k]
+        if kind == 3:
+            continue
+        code = p[0x221 + 10 * k:0x22B + 10 * k].split(b"\0")[0] if len(p) >= 0x249 else b""
+        out[k + 1] = {"char": EXT_CHARS[char] if char < len(EXT_CHARS) else None, "human": kind == 0,
+                      "code": code.decode("shift_jis", "replace").replace("\uff03", "#")}
+    return out
+
+
+def my_code(paths):
+    """The connect code in most of these replays is the owner of the folder. None if there is no clear one."""
+    seen = Counter()
+    for f in paths:
+        try:
+            seen.update({v["code"] for v in game_start(f).values() if v["code"]})
+        except (OSError, ValueError, KeyError, struct.error):
+            pass
+    top = seen.most_common(2)
+    return top[0][0] if top and (len(top) == 1 or top[0][1] > top[1][1]) else None
+
+
+def my_port(start, code):
+    """Port of `code`; without codes (offline play) the only human, else None."""
+    for port, v in start.items():
+        if code and v["code"] == code:
+            return port
+    humans = [p for p, v in start.items() if v["human"]]
+    return humans[0] if len(humans) == 1 and not start[humans[0]]["code"] else None
+
+
+def week_of(t):
+    """Monday of that week, as YYYY-MM-DD."""
+    import time
+    d = time.localtime(t)
+    return time.strftime("%Y-%m-%d", time.localtime(t - d.tm_wday * 86400))
+
+
+class ReplayStats:
+    """Cache of my own numbers per replay file, so each one is read only once."""
+    FIELDS = ("wavedashes", "flat_airdodges", "wavelands", "lcancel_ok", "lcancel_total", "frames")
+
+    def __init__(self, path):
+        self.path = path
+        try:
+            with open(path, encoding="utf-8") as f:
+                self.games = json.load(f)
+        except (OSError, ValueError):
+            self.games = {}
+
+    def scan(self, files, code, now=None):
+        """Read replays not seen yet. Returns how many were added."""
+        import time
+        now, n = now or time.time(), 0
+        for f in files:
+            key = os.path.basename(f)
+            try:
+                mt = os.path.getmtime(f)
+                if key in self.games or now - mt < 20:       # the newest may still be recording
+                    continue
+                port = my_port(game_start(f), code)
+                r = analyze(f).get(port) if port else None
+            except (OSError, ValueError, KeyError, IndexError, struct.error):
+                r = None
+                mt = now
+            self.games[key] = dict({k: r[k] for k in self.FIELDS}, t=mt, char=r["character"]) if r else None
+            n += 1
+        if n:
+            with open(self.path, "w", encoding="utf-8") as f:
+                json.dump(self.games, f)
+        return n
+
+    def weekly(self):
+        """{"L-cancel": [(week, %, n)], "Wavedash": [...]}"""
+        agg = {}
+        for g in self.games.values():
+            if g:
+                a = agg.setdefault(week_of(g["t"]), Counter())
+                a.update({k: g[k] for k in self.FIELDS})
+                a["games"] += 1
+        out = {"L-cancel": [], "Wavedash": []}
+        for w in sorted(agg):
+            a = agg[w]
+            if a["lcancel_total"]:
+                out["L-cancel"].append((w, 100 * a["lcancel_ok"] / a["lcancel_total"], a["lcancel_total"]))
+            if a["wavedashes"] + a["flat_airdodges"]:
+                t = a["wavedashes"] + a["flat_airdodges"]
+                out["Wavedash"].append((w, 100 * a["wavedashes"] / t, t))
+        return out
+
+
 def default_folder():
+    """The folder set in Slippi (Dolphin.ini), else Documents/Slippi."""
+    ini = os.path.join(os.environ.get("APPDATA", ""), "Slippi Launcher", "netplay", "User", "Config", "Dolphin.ini")
+    try:
+        with open(ini, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                k, _, v = line.partition("=")
+                if k.strip() == "SlippiReplayDir" and os.path.isdir(v.strip()):
+                    return os.path.normpath(v.strip())
+    except OSError:
+        pass
     return os.path.join(os.path.expanduser("~"), "Documents", "Slippi")

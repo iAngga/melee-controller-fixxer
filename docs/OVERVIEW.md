@@ -33,7 +33,7 @@ Susunan folder dan cara menjalankan ada di [README](../README.md).
 - **Wizard** pernah menyetel filter terlalu lemah (10 ms / 30 ms). Sekarang hasilnya tidak bisa di bawah 55 ms / 100 ms.
 - **Trainer:** hanya menghitung setelah **Start practice** ditekan. Riwayat lama diarsipkan di `data/trainer_history.before-2026-12-16.json`.
 - **Cardinal snap sekarang 8°**, di atas batas sekitar 4,3° di draft aturan turnamen. Turunkan kalau mau ikut turnamen.
-- **Analisis replay belum terpakai**, karena folder replay Slippi belum ketemu saat terakhir dicek.
+- **Folder replay Slippi** sekarang terdeteksi otomatis.
 
 ## Yang bisa dikembangkan
 
@@ -44,21 +44,20 @@ Susunan folder dan cara menjalankan ada di [README](../README.md).
 - [x] Pasang Git, karena project ini belum punya riwayat versi.
 - [x] Bersihkan file versi lama yang tersalin ke folder utama, misalnya `engine.py` dan `melee_controller_gui.py`.
 
-### 2. Kembangkan fitur yang sudah ada
+### 2. Sudah ditambahkan (16 Desember 2026)
 
-- [ ] **Replay → saran setting:** misalnya sudut wavedash meleset, lalu aplikasi menyarankan notch yang cocok.
-- [ ] **Trainer:** target harian, latihan per karakter, drill baru seperti ledgedash dan L-cancel.
-- [ ] **Profil:** ganti otomatis mengikuti karakter yang dipakai di game.
-- [ ] **Snapback tuner:** belajar dari log dan menyarankan perubahan sendiri.
-- [ ] **Mode turnamen:** satu tombol untuk mematikan semua yang berisiko dilarang.
+- [x] Latihan: drill pivot laser dan sudut firefox
+- [x] Saat main: profil otomatis dari Slippi, hotkey bisa diatur, light shield tetap
+- [x] Controller: kesehatan stick, editor notch, saran snapback, uji tombol, remap dengan tekan
+- [x] Aplikasi: mode turnamen, riwayat setelan, ringkasan sesi, backup satu file
+- [x] Replay: folder otomatis, tren per minggu
+- [x] Overlay: pilih isi, ukuran, transparansi, riwayat input
 
-### 3. Fitur baru
+### 3. Ide berikutnya
 
-- [ ] Pemantau kesehatan stick (drift dan keausan dari waktu ke waktu).
-- [ ] Rekam dan putar ulang input untuk latihan.
-- [ ] Dukungan dua controller.
-- [ ] Installer untuk dibagikan ke pemain lain. Perlu dites dulu di controller selain 8BitDo.
-
-## Urutan yang disarankan
-
-**Rapikan dulu → replay ke saran setting → profil otomatis.** Data snapback dan trainer harus benar dulu, karena saran otomatis nanti bergantung pada data itu.
+- [ ] Replay ke saran setting, misalnya sudut wavedash meleset lalu disarankan notch yang cocok
+- [ ] Target harian di trainer, drill ledgedash dan L-cancel
+- [ ] Laporan side B tidak sengaja dari replay
+- [ ] Rekam dan putar ulang input untuk latihan
+- [ ] Dukungan dua controller
+- [ ] Installer untuk pemain lain (perlu dites di controller selain 8BitDo)

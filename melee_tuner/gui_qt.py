@@ -638,80 +638,15 @@ class HistoryChart(QWidget):
         p.end()
 
 
-class Overlay(QWidget):
-    """Small always-on-top status window to keep over Dolphin (borderless/windowed mode)."""
-
-    def __init__(self, win):
-        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
-        self.w = win
-        self.setAttribute(Qt.WA_TranslucentBackground)
-        self.resize(260, 118)
-        self.drag = None
-        self.flash, self.flash_until = "", 0
-
-    def mousePressEvent(self, e):
-        self.drag = e.globalPosition().toPoint() - self.frameGeometry().topLeft()
-
-    def mouseMoveEvent(self, e):
-        if self.drag is not None:
-            self.move(e.globalPosition().toPoint() - self.drag)
-
-    def mouseReleaseEvent(self, e):
-        self.drag = None
-        self.w.cfg["overlay_pos"] = [self.x(), self.y()]
-        self.w.save_appcfg()
-
-    def show_flash(self, text):
-        self.flash, self.flash_until = text, time.time() + 1.5
-
-    def paintEvent(self, _):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        bg = QColor(BG)
-        bg.setAlpha(215)
-        p.setBrush(bg)
-        p.setPen(QPen(QColor(LINE), 1))
-        p.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1, self.height() - 1), 12, 12)
-        s, S = self.w.state, self.w.S
-        conn = s[SI["connected"]] and s[SI["running"]]
-        p.setFont(QFont("Segoe UI", 9, QFont.Bold))
-        p.setPen(QColor(OK if conn else WARN))
-        p.drawText(QPointF(12, 20), "● CONNECTED" if conn else "● DISCONNECTED")
-        p.setPen(QColor(ACCENT))
-        p.drawText(QRectF(100, 6, 150, 18), Qt.AlignRight, self.w.active_char or "no profile")
-        p.setFont(QFont("Segoe UI", 9))
-        rows = [("Filter", "on" if S("filter_on") >= 0.5 else "OFF"),
-                ("Notches", (self.w.current_preset_name() if S("notch_on") >= 0.5 else "off")
-                 + ("  ·  LASER" if S("laser_on") >= 0.5 else "")),
-                ("Snapback", f"{int(s[SI['blocked']])} blocked · {int(s[SI['leaks']])} leaked")]
-        for i, (k, v) in enumerate(rows):
-            p.setPen(QColor(DIM))
-            p.drawText(QPointF(12, 42 + i * 18), k)
-            p.setPen(QColor(FG))
-            p.drawText(QPointF(80, 42 + i * 18), v)
-        if time.time() < self.flash_until:
-            p.setPen(QColor(GOLD))
-            p.setFont(QFont("Segoe UI", 10, QFont.Bold))
-            p.drawText(QRectF(10, 92, self.width() - 20, 20), Qt.AlignCenter, self.flash)
-        else:
-            # mini main stick
-            cx, cy, r = self.width() - 34, 64, 22
-            p.setPen(QPen(QColor("#5a6178"), 1.5))
-            p.setBrush(Qt.NoBrush)
-            p.drawEllipse(QPointF(cx, cy), r, r)
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(OUT))
-            p.drawEllipse(QPointF(cx + s[SI["olx"]] * r, cy - s[SI["oly"]] * r), 4, 4)
-        p.end()
-
-
 # ---------------------------------------------------------------- main window
 from .ui_safety import SafetyMixin  # noqa: E402  (these need the helpers above)
 from .ui_controller import ControllerMixin  # noqa: E402
 from .ui_stick import StickMixin  # noqa: E402
+from .ui_game import GameMixin  # noqa: E402
+from .overlay import Overlay  # noqa: E402
 
 
-class Main(StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
+class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
     def __init__(self, start_hidden=False):
         super().__init__()
         self.setWindowTitle("Melee Tuner")
@@ -748,6 +683,7 @@ class Main(StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
         self.init_history()
         self.init_sessions()
         self.init_health()
+        self.init_game()
         self.build()
         self.build_tray()
         self.build_activation_server()
@@ -1262,6 +1198,10 @@ class Main(StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
         w, lay, _ = self.page("Character profiles",
                               "One settings set per character. In game: hold Back/Select and tap "
                               "D-pad left/right to switch.")
+        cb = WrapCheck("Switch automatically to the character I pick in Slippi (if it has a profile)")
+        cb.setChecked(self.cfg.get("auto_char", True))
+        cb.clicked.connect(lambda on: (self.cfg.__setitem__("auto_char", on), self.save_appcfg()))
+        lay.addWidget(cb)
         c, cl = card("New profile")
         row = QHBoxLayout()
         self.char_pick = QComboBox()
@@ -1565,6 +1505,7 @@ class Main(StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
         cl.addWidget(label("The overlay shows over Dolphin in windowed or borderless fullscreen, not exclusive "
                            "fullscreen.", "dim", True))
         lay.addWidget(c)
+        lay.addWidget(self.overlay_card())
         lay.addWidget(self.backup_card())
         c, cl = card("Folders")
         row = QHBoxLayout()
@@ -1960,8 +1901,9 @@ class Main(StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
                               "L-cancel rate and stick usage per player.")
         c, cl = card("Folder")
         row = QHBoxLayout()
-        self.rep_folder = label(self.cfg.get("replay_dir", slp.default_folder()), "dim", True)
+        self.rep_folder = label(self.replay_dir(), "dim", True)
         row.addWidget(self.rep_folder, 1)
+        row.addWidget(button("Auto-detect", self.replay_auto))
         row.addWidget(button("Browse…", self.replay_browse))
         cl.addLayout(row)
         row = QHBoxLayout()
@@ -1988,6 +1930,7 @@ class Main(StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
         self.rep_note = label("", "dim", True)
         cl.addWidget(self.rep_note)
         lay.addWidget(c)
+        lay.addWidget(self.trend_card())
         lay.addStretch()
         self.replay_refresh()
         return w
@@ -2386,6 +2329,8 @@ class Main(StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
         s = self.state
         if s[SI["connected"]]:
             self.health.update(s[SI["rlx"]], s[SI["rly"]])
+        if self.overlay.isVisible():
+            self.overlay_feed()
         self.trainer.jumpsquat = int(self.S("jumpsquat"))
         self.trainer.frame(s[SI["olx"]], s[SI["oly"]], s[SI["olt"]], s[SI["ort"]],
                            to_gc(int(s[SI["obuttons"]])), s[SI["rlx"]])
@@ -2413,6 +2358,7 @@ class Main(StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
         self.history_tick()
         self.session_tick()
         self.health_tick()
+        self.auto_tick()
         self.update_legal()
         self.check_dolphin_sync()
         self.check_reconnect()
