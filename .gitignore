@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+# personal settings, logs, history and backups
+data/
+exports/
+# built by tools/build_exe.py
+bin/
