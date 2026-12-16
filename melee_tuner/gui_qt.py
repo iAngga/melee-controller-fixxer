@@ -13,7 +13,7 @@ from struct import error as struct_error
 import sys
 import time
 
-from PySide6.QtCore import Qt, QTimer, QPointF, QRectF, Signal, QSize
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, QPointF, QRectF, Signal, QSize
 from PySide6.QtGui import (QAction, QColor, QFont, QIcon, QKeySequence, QPainter, QPainterPath,
                            QPen, QPixmap, QPolygonF, QShortcut, QBrush, QTransform)
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QFrame, QGridLayout,
@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox,
                                QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSlider,
                                QSplitter, QSystemTrayIcon, QTabWidget, QVBoxLayout, QWidget,
                                QInputDialog, QMessageBox, QFileDialog, QTableWidget, QTableWidgetItem,
-                               QHeaderView, QAbstractItemView, QStackedWidget)
+                               QHeaderView, QAbstractItemView, QStackedWidget, QTabBar)
 
 from . import autostart, dolphin, legality, share, slp, snaptune
 from .obs_server import InputDisplayServer, PORT as OBS_PORT
@@ -283,6 +283,26 @@ def button(text, cb, kind=None):
     b.setCursor(Qt.PointingHandCursor)
     b.clicked.connect(cb)
     return b
+
+
+class WheelGuard(QObject):
+    """Scrolling a page must never change the slider, dropdown or tab under the cursor.
+    The wheel event is passed on to the page instead."""
+    def eventFilter(self, obj, e):
+        if e.type() == QEvent.Wheel:
+            area = obj.parentWidget()
+            while area is not None and not isinstance(area, QScrollArea):
+                area = area.parentWidget()
+            if area is not None:
+                QApplication.sendEvent(area.verticalScrollBar(), e)
+            e.accept()
+            return True
+        return False
+
+    def protect(self, root):
+        for cls in (QSlider, QComboBox, QTabBar):
+            for w in root.findChildren(cls):
+                w.installEventFilter(self)
 
 
 class ValueSlider(QSlider):
@@ -877,6 +897,8 @@ class Main(QMainWindow):
         body.addWidget(fr, 5)
         self.set_mode(self.cfg.get("mode", "beginner"), save=False)
         self.apply_layout(force=True)
+        self.wheel_guard = WheelGuard(self)
+        self.wheel_guard.protect(self)
 
     # ---------- responsive layout ----------
     # wide   >= 1200 px : sidebar with labels (176), page, live panel proportional (original look)
@@ -1371,7 +1393,6 @@ class Main(QMainWindow):
                 cb.addItem(n, bit)
             cb.activated.connect(lambda _i, slot=slot, cb=cb: self.set_remap(slot, cb.currentData()))
             grid.addWidget(cb, r, 1)
-            cb.wheelEvent = lambda e: e.ignore()     # scrolling the page must not change a button
             self.combos[slot] = cb
         cl.addLayout(grid)
         lay.addWidget(c)
@@ -1389,7 +1410,6 @@ class Main(QMainWindow):
                 cb.addItem(n, bit)
             cb.activated.connect(lambda _i, slot=slot, cb=cb: self.set_remap(slot, cb.currentData()))
             grid.addWidget(cb, r, 1)
-            cb.wheelEvent = lambda e: e.ignore()     # scrolling the page must not change a button
             self.combos[slot] = cb
         cl.addLayout(grid)
         cl.addWidget(label("Jumpsquat: Fox 3, Falco 5, Marth 4, Sheik 3, Puff 5, Peach 5, Falcon 4. "
@@ -1430,7 +1450,6 @@ class Main(QMainWindow):
             sl.setValue(d)
             sl.valueChanged.connect(lambda n, val=val: val.setText(str(n)))
             cl.addWidget(sl)
-            sl.wheelEvent = lambda e: e.ignore()
             self.dol_sl[key] = sl
         self.dol_std = WrapCheck("Standard button mapping (required for the remap above)")
         self.dol_std.setChecked(True)
