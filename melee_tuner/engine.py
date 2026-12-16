@@ -14,7 +14,7 @@ from .gate import shape_gate, snap_notches2, notches_from, WD_Y, SD_Y, FF_ANG, M
 SETTINGS = {  # nama: (default, min, max, label)
     "filter_on":  (1, 0, 1, "Snapback filter"),
     "window_ms":  (100, 30, 200, "Rebound block window (ms)"),
-    "intent":     (0.55, 0.3, 0.9, "Intent threshold (real flick)"),
+    "intent":     (0.70, 0.3, 0.9, "Intent threshold (real flick)"),
     "fast_ms":    (55, 10, 80, "Fast-release threshold (ms)"),
     "cfilter_on": (1, 0, 1, "C-stick filter"),
     "center_dz":  (0.03, 0, 0.15, "Center deadzone"),

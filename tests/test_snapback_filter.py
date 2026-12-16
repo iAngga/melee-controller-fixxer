@@ -70,12 +70,35 @@ class Tests(unittest.TestCase):
 def leaks(samples, filt=None):
     d = LeakDetector()
     out = [(filt.update(v, t) if filt else v, t) for t, v in samples]
-    return [r for r in (d.update(v, t, 0.279, 0.55) for v, t in out) if r]
+    return [r for r in (d.update(v, t, 0.279, 0.70) for v, t in out) if r]
 
 
 def ring(peak, half=20):
     return [(t, 1.0) for t in range(50)] + [
         (50 + i, math.exp(-i / peak) * math.cos(i * math.pi / half)) for i in range(200)]
+
+
+class StrongReboundTests(unittest.TestCase):
+    def rebound(self, peak):
+        # the user's stick (log 2026-12-16): center after 2 ms, peak +-0.6, about 6 ms past the deadzone
+        s = [(t, -1.0) for t in range(50)] + [(50, -0.4), (51, 0.0)]
+        s += [(52 + i, peak * math.sin(math.pi * i / 9)) for i in range(10)]
+        s += [(62 + i, -0.6 * peak * math.sin(math.pi * i / 9)) for i in range(10)]
+        return s + [(72 + i, 0.0) for i in range(60)]
+
+    def test_rebound_over_half_is_blocked_both_ways(self):
+        for peak in (0.45, 0.5, 0.55, 0.63, 0.68):
+            out = run(AxisFilter(), self.rebound(peak))
+            self.assertTrue(all(abs(o) < 0.2875 for o in out[51:]), peak)
+
+    def test_diagonal_turn_passes_within_a_frame(self):
+        s = [(t, 1.0) for t in range(50)] + [(50, 0.2), (51, -0.3)] + [(t, -0.65) for t in range(52, 90)]
+        out = run(AxisFilter(), s)
+        self.assertTrue(all(o == -0.65 for o in out[65:]))
+
+    def test_full_flick_is_not_delayed(self):
+        s = [(t, 1.0) for t in range(50)] + [(50, 0.2), (51, -0.5), (52, -0.9), (53, -1.0)]
+        self.assertEqual(run(AxisFilter(), s)[52:], [-0.9, -1.0])
 
 
 class LeakTests(unittest.TestCase):
@@ -97,9 +120,17 @@ class LeakTests(unittest.TestCase):
         s += [(450 + i, 0.0) for i in range(20)]
         self.assertEqual(leaks(s, AxisFilter()), [])
 
+    def test_strong_rebound_is_reported(self):
+        s = [(t, -1.0) for t in range(50)] + [(50 + i, 0.85 * math.sin(math.pi * i / 9)) for i in range(10)]
+        self.assertEqual(len(leaks(s + [(60 + i, 0.0) for i in range(50)])), 1)
+
+    def test_dashback_is_not_a_leak(self):
+        s = [(t, 1.0) for t in range(50)] + [(t, -1.0) for t in range(50, 200)] + [(t, 0.0) for t in range(200, 300)]
+        self.assertEqual(leaks(s), [])
+
     def test_window_too_short_is_reported(self):
         from melee_tuner.snapback_filter import FilterConfig
-        self.assertTrue(leaks(ring(60), AxisFilter(FilterConfig(window_ms=30, fast_ms=10))))
+        self.assertTrue(leaks(ring(50), AxisFilter(FilterConfig(window_ms=30, fast_ms=10))))
 
 
 if __name__ == "__main__":

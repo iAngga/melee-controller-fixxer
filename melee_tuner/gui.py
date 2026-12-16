@@ -16,7 +16,7 @@ from tkinter import ttk
 from .engine import SETTINGS, SKEYS, SI, HIST, BAT_TYPES, engine_main
 from .gate import GATE_NAMES, gate_radius, notches_from, NOTCH_PRESETS
 from . import dolphin
-from .remap_macro import BITS, BIT_NAMES, LT_FULL, RT_FULL, MACRO_SH, MACRO_WD, REMAP_LEN, default_remap
+from .remap_macro import BITS, BIT_NAMES, LT_FULL, RT_FULL, MACRO_SH, MACRO_WD, REMAP_LEN, GC_FACE, default_remap
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, "data")
@@ -399,7 +399,7 @@ class App:
             cb.bind("<<ComboboxSelected>>", lambda e, slot=slot, cb=cb: self.set_remap(slot, cb.get()))
             self.combos[slot] = cb
 
-        for name, bit in BITS.items():
+        for name, bit in {**BITS, **GC_FACE}.items():   # A/B/X/Y = GameCube buttons
             row(bit, f"{name}")
         row(LT_FULL, "L full press (shield)")
         row(RT_FULL, "R full press (shield)")

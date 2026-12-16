@@ -28,7 +28,7 @@ Susunan folder dan cara menjalankan ada di [README](../README.md).
 ## Kondisi dari log terakhir
 
 - **Reconnect otomatis berhasil** di pemakaian asli, tanggal 14 dan 16 Desember.
-- **Snapback:** leak yang tercatat 77–99 ms setelah stick dilepas cocok dengan gerakan balik arah yang disengaja, bukan pantulan pegas. Detektor lama menghitungnya sebagai leak; sekarang dinilai dari bentuk gerakannya. Perlu dikonfirmasi di log pemakaian berikutnya.
+- **Snapback:** filter lama selalu meloloskan pantulan di atas 0.5, padahal pantulan stick ini 0.5–0.63. Sudah diperbaiki; perlu dikonfirmasi dengan controller.
 - **Wizard** pernah menyetel filter terlalu lemah (10 ms / 30 ms). Sekarang hasilnya tidak bisa di bawah 55 ms / 100 ms.
 - **Trainer:** hanya menghitung setelah **Start practice** ditekan. Riwayat lama diarsipkan di `data/trainer_history.before-2026-12-16.json`.
 - **Cardinal snap sekarang 8°**, di atas batas sekitar 4,3° di draft aturan turnamen. Turunkan kalau mau ikut turnamen.

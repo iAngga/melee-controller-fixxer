@@ -29,8 +29,8 @@ from .calibration import analyze_center, analyze_spin
 from .characters import JUMPSQUAT, CharacterStore, ComboWatcher, starter_overrides
 from .engine import BAT_TYPES, HIST, SETTINGS, SI, SKEYS, engine_main
 from .gate import GATE_NAMES, NOTCH_PRESETS, gate_radius, notches_from
-from .remap_macro import (BIT_NAMES, BITS, LT_FULL, MACRO_SH, MACRO_WD, REMAP_LEN, RT_FULL,
-                          default_remap)
+from .remap_macro import (BITS, LT_FULL, MACRO_SH, MACRO_WD, REMAP_LEN, RT_FULL,
+                          GC_FACE, default_remap, to_gc)
 from .trainer import Trainer, TrainerHistory
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -258,8 +258,7 @@ class PadView(QWidget):
         p.scale(k, k)
         s = self.w.state
         cx = 380
-        b = int(s[SI["buttons"]])
-        ob = int(s[SI["obuttons"]])
+        b = to_gc(int(s[SI["obuttons"]]))     # what the game receives, in GameCube names
         # --- shoulder triggers (L / R) with analog fill: orange = raw, cyan = output
         for side, rk, ok_, x0, flip in (("L", "rlt", "olt", cx - 300, False), ("R", "rrt", "ort", cx + 140, True)):
             sh = QPainterPath()
@@ -344,10 +343,9 @@ class PadView(QWidget):
         self.stick(p, cx - 190, 172, 72, (s[SI["rlx"]], s[SI["rly"]]), (s[SI["olx"]], s[SI["oly"]]), "Main stick")
         self.stick(p, cx + 115, 300, 48, (s[SI["rrx"]], s[SI["rry"]]), (s[SI["orx"]], s[SI["ory"]]), "C-stick", False,
                    tint="#e2b93b")
-        if ob != b and ob & 0xF000 != b & 0xF000:
-            p.setPen(QColor(DIM))
-            p.setFont(QFont("Segoe UI", 8))
-            p.drawText(QRectF(cx - 100, 372, 200, 16), Qt.AlignCenter, "remap / hotkey active")
+        p.setPen(QColor(DIM))
+        p.setFont(QFont("Segoe UI", 8))
+        p.drawText(QRectF(cx - 150, 378, 300, 16), Qt.AlignCenter, "Buttons show what the game receives")
         p.end()
 
     def stick(self, p, cx, cy, r, raw, out, name, zones=True, tint=None):
@@ -743,11 +741,10 @@ class Main(QMainWindow):
             self.pages[name] = self.stack.count() - 1
 
         add_page("Home", "⌂", self.scroll(self.build_home()))
-        add_page("Setup", "◎", self.inner_tabs([("Calibrate", self.build_calibration()),
-                                                ("Dolphin", self.build_dolphin())]))
+        add_page("Setup", "◎", self.scroll(self.build_calibration()))
         add_page("Tuning", "⚙", self.scroll(self.build_tuning()))
         add_page("Profiles", "☰", self.inner_tabs([("Characters", self.build_profiles()),
-                                                   ("Remap", self.build_remap())], key="profiles_tabs"))
+                                                   ("Remap && Dolphin", self.build_remap())], key="profiles_tabs"))
         add_page("Practice", "▶", self.inner_tabs([("Trainer", self.build_trainer()),
                                                    ("Replays", self.build_replays())]))
         add_page("System", "≡", self.scroll(self.build_system()))
@@ -817,7 +814,7 @@ class Main(QMainWindow):
         g = QGridLayout()
         g.setSpacing(8)
         acts = [("◎  Run setup wizard", self.open_wizard, "primary"),
-                ("⚙  Apply to Dolphin", lambda: (self.goto("Setup"), self.apply_dolphin()), None),
+                ("⚙  Apply to Dolphin", lambda: (self.goto("Profiles"), self.profiles_tabs.setCurrentIndex(1), self.apply_dolphin()), None),
                 ("▶  Practice", lambda: self.goto("Practice"), None),
                 ("⇪  Export report", self.export_report, None),
                 ("◫  Toggle overlay", lambda: self.toggle_overlay(), None),
@@ -859,7 +856,7 @@ class Main(QMainWindow):
         sub.setText("Community ruleset drafts · click badge for details")
 
     # ----- tuning (beginner quick card + advanced groups)
-    SNAP_LEVELS = {"Off": None, "Light": (70, 0.45, 45), "Normal": (100, 0.55, 55), "Strong": (140, 0.65, 65)}
+    SNAP_LEVELS = {"Off": None, "Light": (70, 0.60, 45), "Normal": (100, 0.70, 55), "Strong": (140, 0.80, 65)}
     SHIELD_LEVELS = {"Light": 0.70, "Normal": 0.85, "Hard": 0.95}
 
     def build_tuning(self):
@@ -938,7 +935,6 @@ class Main(QMainWindow):
         adv = mode == "advanced"
         self.mode_group.button(1 if adv else 0).setChecked(True)
         self.adv_box.setVisible(adv)
-        self.profiles_tabs.setTabVisible(1, adv)
         for wdg in getattr(self, "adv_only", []):
             wdg.setVisible(adv)
         if save:
@@ -1189,34 +1185,48 @@ class Main(QMainWindow):
 
     # ----- remap tab
     def build_remap(self):
-        w, lay, head = self.page("Remap & macros", "Output button ← physical button.")
+        w, lay, head = self.page("Remap & Dolphin", "Left: GameCube button in the game. Right: the button you "
+                                                       "press on your controller. Changes work right away; Apply also "
+                                                       "saves them and sets up Dolphin.")
+        self.remap_choices = [("(none)", -1)] + [("RB" if n.startswith("RB") else n, b) for n, b in BITS.items()]
         head.addWidget(button("Reset", self.reset_remap))
-        choices = ["(none)"] + list(BITS)
+        head.addWidget(button("✔  Apply", self.apply_dolphin, "primary"))
+        self.remap_status = label("", wrap=True)
+        lay.addWidget(self.remap_status)
         self.combos = {}
         c, cl = card("Buttons")
         grid = QGridLayout()
-        rows = [(bit, name) for name, bit in BITS.items()] + [(LT_FULL, "L full press (shield)"),
-                                                              (RT_FULL, "R full press (shield)")]
+        rows = [(bit, name) for name, bit in GC_FACE.items()] + [
+            (BITS["RB (Z)"], "Z"), (BITS["Start"], "Start"),
+            (LT_FULL, "L full press (besides the trigger)"), (RT_FULL, "R full press (besides the trigger)"),
+            (BITS["D-Up"], "D-Up"), (BITS["D-Down"], "D-Down"), (BITS["D-Left"], "D-Left"),
+            (BITS["D-Right"], "D-Right"), (BITS["LB"], "Walk modifier (if enabled below)")]
         for r, (slot, name) in enumerate(rows):
             grid.addWidget(label(name), r, 0)
             cb = QComboBox()
-            cb.addItems(choices)
-            cb.activated.connect(lambda _i, slot=slot, cb=cb: self.set_remap(slot, cb.currentText()))
+            for n, bit in self.remap_choices:
+                cb.addItem(n, bit)
+            cb.activated.connect(lambda _i, slot=slot, cb=cb: self.set_remap(slot, cb.currentData()))
             grid.addWidget(cb, r, 1)
+            cb.wheelEvent = lambda e: e.ignore()     # scrolling the page must not change a button
             self.combos[slot] = cb
         cl.addLayout(grid)
         lay.addWidget(c)
+        self.add_dolphin_cards(lay)
         c, cl = card("Macros")
-        warn = label("Banned in tournaments and ranked. Enable in Settings → Macros.", wrap=True)
+        self.adv_only = getattr(self, "adv_only", []) + [c]
+        warn = label("Banned in tournaments and ranked. Enable in Tuning → Macros.", wrap=True)
         warn.setStyleSheet(f"color:{WARN}; font-weight:700;")
         cl.addWidget(warn)
         grid = QGridLayout()
         for r, (slot, name) in enumerate(((MACRO_SH, "Short hop"), (MACRO_WD, "Wavedash (aim with stick)"))):
             grid.addWidget(label(name), r, 0)
             cb = QComboBox()
-            cb.addItems(choices)
-            cb.activated.connect(lambda _i, slot=slot, cb=cb: self.set_remap(slot, cb.currentText()))
+            for n, bit in self.remap_choices:
+                cb.addItem(n, bit)
+            cb.activated.connect(lambda _i, slot=slot, cb=cb: self.set_remap(slot, cb.currentData()))
             grid.addWidget(cb, r, 1)
+            cb.wheelEvent = lambda e: e.ignore()     # scrolling the page must not change a button
             self.combos[slot] = cb
         cl.addLayout(grid)
         cl.addWidget(label("Jumpsquat: Fox 3, Falco 5, Marth 4, Sheik 3, Puff 5, Peach 5, Falcon 4. "
@@ -1226,12 +1236,9 @@ class Main(QMainWindow):
         self.sync_remap()
         return w
 
-    # ----- dolphin tab
-    def build_dolphin(self):
-        w, lay, _ = self.page("Apply to Slippi Dolphin",
-                              "Writes the ideal pad config into GCPadNew.ini. Remap and macros stay in this "
-                              "app; Dolphin gets the virtual pad with a standard layout.")
-        c, cl = card("Target")
+    # ----- dolphin section of the remap tab
+    def add_dolphin_cards(self, lay):
+        c, cl = card("Slippi Dolphin")
         self.dol_cfgs = dolphin.found_configs()
         grid = QGridLayout()
         grid.addWidget(label("Config"), 0, 0)
@@ -1260,8 +1267,9 @@ class Main(QMainWindow):
             sl.setValue(d)
             sl.valueChanged.connect(lambda n, val=val: val.setText(str(n)))
             cl.addWidget(sl)
+            sl.wheelEvent = lambda e: e.ignore()
             self.dol_sl[key] = sl
-        self.dol_std = QCheckBox("Standard button mapping")
+        self.dol_std = QCheckBox("Standard button mapping (required for the remap above)")
         self.dol_std.setChecked(True)
         self.dol_walk = QCheckBox("LB = walk modifier (50% stick)")
         self.dol_walk.setChecked(True)
@@ -1270,9 +1278,11 @@ class Main(QMainWindow):
         cl.addWidget(label("Dead zone is always 0 (this app handles it). Radius 63 makes this app's 1.0 "
                            "equal Melee's full 80 units.", "dim", True))
         row = QHBoxLayout()
-        row.addWidget(button("⚙  Apply to Dolphin", self.apply_dolphin, "primary"), 1)
+        row.addWidget(button("✔  Apply remap + Dolphin", self.apply_dolphin, "primary"), 1)
         row.addWidget(button("↶  Restore", self.restore_dolphin))
         cl.addLayout(row)
+        self.dol_status = label("Close Slippi Dolphin before applying.", "dim", True)
+        cl.addWidget(self.dol_status)
         lay.addWidget(c)
         c, cl = card("Auto sync")
         self.cb_sync = QCheckBox("Keep Dolphin pointed at the virtual pad (updates the Device line if the "
@@ -1281,10 +1291,6 @@ class Main(QMainWindow):
         self.cb_sync.clicked.connect(lambda on: (self.cfg.__setitem__("auto_sync", on), self.save_appcfg()))
         cl.addWidget(self.cb_sync)
         lay.addWidget(c)
-        self.dol_status = label("Close Slippi Dolphin before applying.", "dim", True)
-        lay.addWidget(self.dol_status)
-        lay.addStretch()
-        return w
 
     # ----- system tab (latency + tray/autostart)
     def build_system(self):
@@ -1648,8 +1654,8 @@ class Main(QMainWindow):
         self.add_log("change", "Calibration applied: " + ", ".join(f"{k}={v:g}" for k, v in self.cal_result.items()))
 
     # ---------- remap ----------
-    def set_remap(self, slot, name):
-        self.remap[slot] = BITS.get(name, -1)
+    def set_remap(self, slot, bit):
+        self.remap[slot] = int(bit)
 
     def reset_remap(self):
         for i, v in enumerate(default_remap()):
@@ -1658,7 +1664,7 @@ class Main(QMainWindow):
 
     def sync_remap(self):
         for slot, cb in self.combos.items():
-            cb.setCurrentText(BIT_NAMES.get(int(self.remap[slot]), "(none)"))
+            cb.setCurrentIndex(max(0, cb.findData(int(self.remap[slot]))))
 
     # ---------- dolphin ----------
     def dol_path(self):
@@ -1666,17 +1672,21 @@ class Main(QMainWindow):
         return self.dol_cfgs[i][1] if self.dol_cfgs and i >= 0 else None
 
     def dol_msg(self, text, col):
-        self.dol_status.setText(text)
-        self.dol_status.setStyleSheet(f"color:{col};")
+        for l in (self.dol_status, self.remap_status):      # bottom and top of the page
+            l.setText(text)
+            l.setStyleSheet(f"color:{col};")
 
     def apply_dolphin(self):
+        self.save_profile()          # the remap is already live in the engine; make it stick
         path = self.dol_path()
         if not path:
             return self.dol_msg("No Dolphin config found.", WARN)
         if dolphin.dolphin_running():
-            return self.dol_msg("Slippi Dolphin is running. Close it first, otherwise it can overwrite "
-                                "the config when it exits.", WARN)
+            return self.dol_msg("Remap saved and active. Dolphin config not written: Slippi Dolphin is "
+                                "running, so close it and press Apply again.", WARN)
         vslot = int(self.state[SI["vslot"]])
+        if vslot < 0:
+            return self.dol_msg("Remap saved. Start the engine first, then press Apply again.", WARN)
         v = {k: s.value() for k, s in self.dol_sl.items()}
         vals = dolphin.ideal_values(vslot, v["radius"], v["c_radius"], v["trig"],
                                     self.dol_walk.isChecked(), self.dol_std.isChecked())
@@ -1904,7 +1914,7 @@ class Main(QMainWindow):
                 for i in range(36)]
         return {"raw": [s[SI["rlx"]], s[SI["rly"]]], "out": [s[SI["olx"]], s[SI["oly"]]],
                 "craw": [s[SI["rrx"]], s[SI["rry"]]], "cout": [s[SI["orx"]], s[SI["ory"]]],
-                "lt": s[SI["olt"]], "rt": s[SI["ort"]], "b": int(s[SI["obuttons"]]), "gate": gate}
+                "lt": s[SI["olt"]], "rt": s[SI["ort"]], "b": to_gc(int(s[SI["obuttons"]])), "gate": gate}
 
     def toggle_obs(self, on):
         try:

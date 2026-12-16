@@ -13,7 +13,20 @@ OUT_BITS = list(BITS.values())          # 0..15: output tombol -> sumber
 LT_FULL, RT_FULL = 16, 17                # tombol yang menekan trigger penuh
 MACRO_SH, MACRO_WD = 18, 19              # tombol pemicu macro
 REMAP_LEN = 20
-JUMP_BIT = BITS["X"]
+
+# Dolphin reads the virtual pad with this face-button layout (dolphin.STANDARD_MAP):
+# GameCube button -> virtual Xbox button. Everything shown to the user is in GameCube names.
+GC_FACE = {"A": BITS["A"], "B": BITS["X"], "X": BITS["Y"], "Y": BITS["B"]}
+JUMP_BIT = GC_FACE["X"]
+
+
+def to_gc(buttons):
+    """Virtual-pad bits -> same bits, but A/B/X/Y mean the GameCube buttons the game receives."""
+    out = buttons & ~0xF000
+    for name, bit in GC_FACE.items():
+        if buttons & (1 << bit):
+            out |= 1 << BITS[name]
+    return out
 
 
 def default_remap():
