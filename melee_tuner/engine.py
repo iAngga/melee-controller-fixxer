@@ -8,7 +8,8 @@ import multiprocessing as mp
 import time
 
 from .snapback_filter import AxisFilter, FilterConfig, LeakDetector, shape_stick, shape_trigger, outer_gain
-from .remap_macro import Remapper
+from .remap_macro import BITS, GC_FACE, Remapper
+from .laser import LaserAssist
 from .gate import shape_gate, snap_notches2, notches_from, WD_Y, SD_Y, FF_ANG, MD_X
 
 SETTINGS = {  # nama: (default, min, max, label)
@@ -40,6 +41,8 @@ SETTINGS = {  # nama: (default, min, max, label)
     "notch_ang":  (30.47, 0, 40, "Custom notch angle (deg)"),
     "notch_snap": (4, 0, 10, "Notch capture radius (deg)"),
     "hotkeys":    (1, 0, 1, "Controller hotkeys (hold Back/Select)"),
+    "laser_on":   (0, 0, 1, "Laser assist: B = laser, no accidental side B (BANNED in tournament)"),
+    "laser_side": (300, 100, 1000, "Side B after holding the stick fully for (ms)"),
     "macro_on":   (0, 0, 1, "Enable macros (BANNED in tournament/ranked)"),
     "jumpsquat":  (3, 1, 8, "Character jumpsquat for wavedash (frames)"),
 }
@@ -178,6 +181,7 @@ def engine_main(settings, state, hist, hidx, events, stop, remap):
     t0 = time.perf_counter()
     put("running", 1)
     rm = Remapper()
+    laser = LaserAssist()
     notch_key, notch_list = None, []
     proc_us = []
     vig_us = []
@@ -282,6 +286,11 @@ def engine_main(settings, state, hist, hidx, events, stop, remap):
             obtn, olt, ort = rm.apply(g.wButtons, olt, ort, remap, S("macro_on") >= 0.5, S("jumpsquat"), t)
             if S("hotkeys") >= 0.5 and g.wButtons & 0x0020:
                 obtn &= ~0xF01F   # Back held: hotkey combo, keep A/B/X/Y/Start/D-pad out of the game
+            if S("laser_on") >= 0.5:
+                out["lx"], hide_lb = laser.update(out["lx"], out["ly"], bool(obtn & (1 << GC_FACE["B"])),
+                                                  bool(obtn & (1 << BITS["LB"])), S("laser_side"), t)
+                if hide_lb:
+                    obtn &= ~(1 << BITS["LB"])
 
             rep = (obtn, olt, ort, denorm(out["lx"]), denorm(out["ly"]),
                    denorm(out["rx"]), denorm(out["ry"]))

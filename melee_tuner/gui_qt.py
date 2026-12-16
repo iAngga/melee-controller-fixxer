@@ -57,10 +57,11 @@ GROUPS = [("Snapback filter", ["filter_on", "window_ms", "intent", "fast_ms", "c
           ("Notches", ["notch_on", "_presets", "notch_snap", "notch_diag", "notch_wd", "wd_y",
                        "notch_md", "md_x", "notch_sd", "sd_y", "notch_ff", "ff_ang", "notch_cust", "notch_ang"]),
           ("Triggers & rumble", ["trig_full", "trig_dead", "rumble"]),
+          ("Laser assist (Falco / Fox)", ["laser_on", "laser_side"]),
           ("Controller hotkeys", ["hotkeys", "_hotkey_help"]),
           ("Macros (banned in tournament / ranked)", ["macro_on", "jumpsquat"])]
 HOTKEY_HELP = ("Hold Back/Select, then press:  A = snapback filter on/off · B = next notch preset · "
-               "X = undo · Y = notches on/off · Start = overlay · D-pad ←/→ = character profile. "
+               "X = undo · Y = notches on/off · Start = overlay · D-pad ↑ = laser assist · D-pad ←/→ = character profile. "
                "While Back is held those buttons are not sent to the game.")
 PRESET_CYCLE = list(NOTCH_PRESETS) + ["Off"]
 
@@ -580,7 +581,8 @@ class Overlay(QWidget):
         p.drawText(QRectF(100, 6, 150, 18), Qt.AlignRight, self.w.active_char or "no profile")
         p.setFont(QFont("Segoe UI", 9))
         rows = [("Filter", "on" if S("filter_on") >= 0.5 else "OFF"),
-                ("Notches", self.w.current_preset_name() if S("notch_on") >= 0.5 else "off"),
+                ("Notches", (self.w.current_preset_name() if S("notch_on") >= 0.5 else "off")
+                 + ("  ·  LASER" if S("laser_on") >= 0.5 else "")),
                 ("Snapback", f"{int(s[SI['blocked']])} blocked · {int(s[SI['leaks']])} leaked")]
         for i, (k, v) in enumerate(rows):
             p.setPen(QColor(DIM))
@@ -889,6 +891,10 @@ class Main(QMainWindow):
         segrow("Notches", "notch", PRESET_CYCLE, self.apply_notch_preset)
         segrow("Shield press point", "shield", list(self.SHIELD_LEVELS),
                lambda o: (self.push_undo(), self.set("trig_full", self.SHIELD_LEVELS[o]), self.sync_ui()))
+        segrow("Laser assist (Falco / Fox)", "laser", ["Off", "On"], lambda o: self.set_laser(o == "On"))
+        cl.addWidget(label("B always shoots a laser, even with the stick pushed sideways, and turnaround lasers still "
+                           "work. For side B: hold the stick fully for 0.3 s first, or hold LB and press B. "
+                           "In game: Back + D-pad up. Not tournament legal.", "dim", True))
         cl.addWidget(label("Not sure? Run the setup wizard: it measures your stick and picks these for you.",
                            "dim", True))
         lay.addWidget(c)
@@ -918,10 +924,16 @@ class Main(QMainWindow):
         self.sync_ui()
         self.add_log("change", f"Snapback fix: {name}")
 
+    def set_laser(self, on):
+        self.push_undo()
+        self.set("laser_on", int(on))
+        self.sync_ui()
+
     def sync_quick(self):
         if not hasattr(self, "quick"):
             return
         sel = {"snap": self.snap_level_name(),
+               "laser": "On" if self.S("laser_on") >= 0.5 else "Off",
                "gate": ["Circle", "GC octagon", "Square"][int(self.S("gate_mode"))],
                "notch": self.current_preset_name() if self.S("notch_on") >= 0.5 else "Off",
                "shield": next((n for n, v in self.SHIELD_LEVELS.items() if abs(v - self.S("trig_full")) < 1e-6), None)}
@@ -1487,6 +1499,8 @@ class Main(QMainWindow):
         for i, k in enumerate(SKEYS):
             if k in data:
                 self.settings[i] = float(data[k])
+            elif k.startswith("laser_"):      # older profile: never inherit it from the previous character
+                self.settings[i] = float(SETTINGS[k][0])
 
     def save_profile(self):
         data = self.settings_dict()
@@ -1972,6 +1986,9 @@ class Main(QMainWindow):
             self.push_undo()
             self.set("notch_on", 0 if self.S("notch_on") >= 0.5 else 1)
             msg = "Notches " + ("ON" if self.S("notch_on") >= 0.5 else "OFF")
+        elif key == "UP":
+            self.set_laser(self.S("laser_on") < 0.5)
+            msg = "Laser assist " + ("ON" if self.S("laser_on") >= 0.5 else "OFF")
         elif key == "START":
             self.toggle_overlay()
             return

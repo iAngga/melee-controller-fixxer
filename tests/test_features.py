@@ -117,7 +117,7 @@ if __name__ == "__main__":
 class LegalityTests(unittest.TestCase):
     def test_snap_and_macro_flags(self):
         from melee_tuner.legality import check, tournament_safe_values, BAD, OK
-        vals = {"macro_on": 1, "snap_deg": 6, "csnap_deg": 20, "notch_on": 1, "filter_on": 1, "gate_mode": 1}
+        vals = {"macro_on": 1, "laser_on": 0, "snap_deg": 6, "csnap_deg": 20, "notch_on": 1, "filter_on": 1, "gate_mode": 1}
         r = {item: st for st, item, _ in check(vals.get, 8)}
         self.assertEqual(r["Macros"], BAD)
         self.assertEqual(r["Main stick cardinal snap"], BAD)

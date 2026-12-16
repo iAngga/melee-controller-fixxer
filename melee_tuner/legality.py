@@ -25,6 +25,9 @@ def check(S, notch_count):
         r.append((BAD, "Macros", "Software macros are banned in every ruleset."))
     else:
         r.append((OK, "Macros", "Off."))
+    if S("laser_on") >= 0.5:
+        r.append((BAD, "Laser assist", "B changes the stick output. The 2024 proposal does not let a button alter "
+                                       "the analog stick. Casual / unranked only."))
     for key, name in (("snap_deg", "Main stick cardinal snap"), ("csnap_deg", "C-stick cardinal snap")):
         units = 80 * math.sin(math.radians(S(key)))
         if units <= MAX_CARDINAL_UNITS + 1e-9:
@@ -51,7 +54,7 @@ def check(S, notch_count):
 
 def tournament_safe_values(S):
     """Settings to change for the strictest reasonable setup (filter kept, user decides)."""
-    v = {"macro_on": 0, "gate_mode": 1}
+    v = {"macro_on": 0, "laser_on": 0, "gate_mode": 1}
     for key in ("snap_deg", "csnap_deg"):
         if S(key) > SAFE_SNAP_DEG:
             v[key] = math.floor(SAFE_SNAP_DEG)      # 4 deg

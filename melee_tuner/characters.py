@@ -22,6 +22,8 @@ COMBO_LEFT, COMBO_RIGHT = 0x0004, 0x0008
 def starter_overrides(name):
     """Sensible starting point when a character profile is created."""
     o = {"jumpsquat": JUMPSQUAT.get(name, 4)}
+    if name not in SPACIES:
+        o["laser_on"] = 0
     if name in SPACIES:
         o.update(notch_on=1, notch_diag=1, notch_ff=1, notch_wd=1, notch_sd=1)
     elif name in ("Marth", "Sheik", "Captain Falcon", "Peach", "Jigglypuff"):
