@@ -25,9 +25,9 @@ def starter_overrides(name):
     if name not in SPACIES:
         o["laser_on"] = 0
     if name in SPACIES:
-        o.update(notch_on=1, notch_diag=1, notch_ff=1, notch_wd=1, notch_sd=1)
+        o.update(notch_on=1, notch_diag=1, notch_ff=1, notch_ffs=1, notch_wd=1, notch_sd=1)
     elif name in ("Marth", "Sheik", "Captain Falcon", "Peach", "Jigglypuff"):
-        o.update(notch_on=1, notch_diag=1, notch_wd=1, notch_sd=1, notch_ff=0)
+        o.update(notch_on=1, notch_diag=1, notch_wd=1, notch_sd=1, notch_ff=0, notch_ffs=0)
     return o
 
 

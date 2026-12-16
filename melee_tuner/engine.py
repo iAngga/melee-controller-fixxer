@@ -10,7 +10,7 @@ import time
 from .snapback_filter import AxisFilter, FilterConfig, LeakDetector, shape_stick, shape_trigger, outer_gain
 from .remap_macro import BITS, GC_FACE, Remapper
 from .laser import LaserAssist
-from .gate import shape_gate, snap_notches2, notches_from, WD_Y, SD_Y, FF_ANG, MD_X
+from .gate import shape_gate, snap_notches2, notches_from, WD_Y, SD_Y, FF_ANG, MD_X, FFS_X
 
 SETTINGS = {  # nama: (default, min, max, label)
     "filter_on":  (1, 0, 1, "Snapback filter"),
@@ -35,8 +35,10 @@ SETTINGS = {  # nama: (default, min, max, label)
     "md_x":       (MD_X, 0.2875, 0.40, "Min wavedash notch width (X)"),
     "notch_sd":   (0, 0, 1, "Shield drop notch"),
     "sd_y":       (SD_Y, 0.6625, 0.6875, "Shield drop height (Y)"),
-    "notch_ff":   (0, 0, 1, "Firefox notch (upper)"),
+    "notch_ff":   (0, 0, 1, "Firefox notch, low (near horizontal)"),
     "ff_ang":     (FF_ANG, 5, 40, "Firefox angle (deg above horizontal)"),
+    "notch_ffs":  (0, 0, 1, "Firefox notch, steep (near straight up)"),
+    "ffs_x":      (FFS_X, 0.2875, 0.50, "Steep firefox width (X): smaller = steeper"),
     "notch_cust": (0, 0, 1, "Custom notch (all 4 quadrants)"),
     "notch_ang":  (30.47, 0, 40, "Custom notch angle (deg)"),
     "notch_snap": (4, 0, 10, "Notch capture radius (deg)"),
@@ -48,7 +50,7 @@ SETTINGS = {  # nama: (default, min, max, label)
 }
 SKEYS = list(SETTINGS)
 NOTCH_KEYS = ["notch_diag", "notch_wd", "wd_y", "notch_sd", "sd_y", "notch_ff", "ff_ang",
-              "notch_cust", "notch_ang", "gate_mode", "oct_diag", "notch_md", "md_x"]
+              "notch_cust", "notch_ang", "gate_mode", "oct_diag", "notch_md", "md_x", "notch_ffs", "ffs_x"]
 
 STATE = ["running", "connected", "slot", "vslot", "bat_type", "bat_level", "in_hz", "loop_hz",
          "blocked", "leaks",

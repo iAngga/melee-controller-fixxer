@@ -104,18 +104,22 @@ SD_Y = 54 * UNIT      # 0.675: tengah jendela shield drop vanilla (53-55u)
 FF_ANG = 20.0         # firefox landai, bisa diatur
 B0XX_ANG = 30.47      # sudut wavedash B0XX/Frame1
 MD_X = 25 * UNIT      # 0.3125: wavedash terpendek = X tepat di luar deadzone (23u), Y penuh ke bawah
+FFS_X = 25 * UNIT     # steepest firefox that is not straight up: X just outside the deadzone (23u).
+                      # HayBox/B0XX steep angles use X 25u and 31u (about 67 deg); ours is ~70 deg on the octagon rim
 
 NOTCH_PRESETS = {
-    # nama: (diag, wd, sd, ff, custom, custom_ang, min_wd)
-    "Max wavedash": (1, 1, 0, 0, 0, None, 0),
-    "Min wavedash": (1, 0, 0, 0, 0, None, 1),
-    "Wavedash max+min": (1, 1, 0, 0, 0, None, 1),
-    "Shield drop": (1, 0, 1, 0, 0, None, 0),
-    "Firefox": (1, 0, 0, 1, 0, None, 0),
-    "All-in-one": (1, 1, 1, 1, 0, None, 1),
-    "B0XX angle": (1, 0, 0, 0, 1, B0XX_ANG, 0),
+    # name: (diag, wd, sd, ff, custom, custom_ang, min_wd, steep firefox)
+    "Max wavedash": (1, 1, 0, 0, 0, None, 0, 0),
+    "Min wavedash": (1, 0, 0, 0, 0, None, 1, 0),
+    "Wavedash max+min": (1, 1, 0, 0, 0, None, 1, 0),
+    "Shield drop": (1, 0, 1, 0, 0, None, 0, 0),
+    "Firefox": (1, 0, 0, 1, 0, None, 0, 0),
+    "Firefox steep": (1, 0, 0, 0, 0, None, 0, 1),
+    "Firefox both": (1, 0, 0, 1, 0, None, 0, 1),
+    "All-in-one": (1, 1, 1, 1, 0, None, 1, 1),
+    "B0XX angle": (1, 0, 0, 0, 1, B0XX_ANG, 0, 0),
 }
-PRESET_KEYS = ("notch_diag", "notch_wd", "notch_sd", "notch_ff", "notch_cust", "notch_ang", "notch_md")
+PRESET_KEYS = ("notch_diag", "notch_wd", "notch_sd", "notch_ff", "notch_cust", "notch_ang", "notch_md", "notch_ffs")
 
 
 def rim_angle_for_x(x, mode, diag=OCT_DIAG):
@@ -145,7 +149,7 @@ def rim_angle_for_y(y, mode, diag=OCT_DIAG):
 
 
 def build_notches(diag_on, wd_on, wd_y, sd_on, sd_y, ff_on, ff_ang, cust_on, cust_ang,
-                  mode, diag=OCT_DIAG, md_on=False, md_x=MD_X):
+                  mode, diag=OCT_DIAG, md_on=False, md_x=MD_X, ffs_on=False, ffs_x=FFS_X):
     """List notch (sudut_nominal_derajat, target_y_atau_None)."""
     n = []
     if diag_on:
@@ -163,6 +167,9 @@ def build_notches(diag_on, wd_on, wd_y, sd_on, sd_y, ff_on, ff_ang, cust_on, cus
         n += [(180 + a, ("x", -md_x)), (360 - a, ("x", md_x))]
     if ff_on:
         n += [(ff_ang, None), (180 - ff_ang, None)]
+    if ffs_on:
+        a = rim_angle_for_x(ffs_x, mode, diag)
+        n += [(a, ("x", ffs_x)), (180 - a, ("x", -ffs_x))]
     if cust_on and cust_ang > 0:
         a = cust_ang
         n += [(a, None), (180 - a, None), (180 + a, None), (360 - a, None)]
@@ -206,4 +213,4 @@ def notches_from(S):
                          S("notch_sd") >= 0.5, S("sd_y"), S("notch_ff") >= 0.5, S("ff_ang"),
                          S("notch_cust") >= 0.5, S("notch_ang"),
                          int(round(S("gate_mode"))), S("oct_diag"),
-                         S("notch_md") >= 0.5, S("md_x"))
+                         S("notch_md") >= 0.5, S("md_x"), S("notch_ffs") >= 0.5, S("ffs_x"))

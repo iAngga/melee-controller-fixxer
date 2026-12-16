@@ -55,7 +55,7 @@ GROUPS = [("Snapback filter", ["filter_on", "window_ms", "intent", "fast_ms", "c
           ("Stick shaping", ["center_dz", "snap_deg", "csnap_deg", "reach"]),
           ("Gate", ["gate_mode", "oct_diag"]),
           ("Notches", ["notch_on", "_presets", "notch_snap", "notch_diag", "notch_wd", "wd_y",
-                       "notch_md", "md_x", "notch_sd", "sd_y", "notch_ff", "ff_ang", "notch_cust", "notch_ang"]),
+                       "notch_md", "md_x", "notch_sd", "sd_y", "notch_ff", "ff_ang", "notch_ffs", "ffs_x", "notch_cust", "notch_ang"]),
           ("Triggers & rumble", ["trig_full", "trig_dead", "rumble"]),
           ("Laser assist (Falco / Fox)", ["laser_on", "laser_side"]),
           ("Controller hotkeys", ["hotkeys", "_hotkey_help"]),
@@ -299,7 +299,7 @@ class ValueSlider(QSlider):
 
 def step_of(k):
     lo, hi = SETTINGS[k][1], SETTINGS[k][2]
-    if k in ("wd_y", "sd_y", "md_x"):
+    if k in ("wd_y", "sd_y", "md_x", "ffs_x"):
         return 1 / 80
     if k == "gate_mode" or (hi > 2 and k != "notch_ang"):
         return 1
@@ -307,7 +307,7 @@ def step_of(k):
 
 
 def fmt(k, v):
-    return f"{v:g}  ({round(v * 80)}u)" if k in ("wd_y", "sd_y", "md_x") else f"{v:g}"
+    return f"{v:g}  ({round(v * 80)}u)" if k in ("wd_y", "sd_y", "md_x", "ffs_x") else f"{v:g}"
 
 
 # ---------------------------------------------------------------- drawing widgets
@@ -1609,9 +1609,10 @@ class Main(QMainWindow):
         if name == "Off":
             self.set("notch_on", 0)
         else:
-            d, wd, sd, ff, cu, ang, md = NOTCH_PRESETS[name]
+            d, wd, sd, ff, cu, ang, md, ffs = NOTCH_PRESETS[name]
             for k, v in (("notch_on", 1), ("notch_diag", d), ("notch_wd", wd), ("notch_sd", sd),
-                         ("notch_ff", ff), ("notch_cust", cu), ("notch_md", md)):
+                         ("notch_ff", ff), ("notch_cust", cu), ("notch_md", md),
+                         ("notch_ffs", ffs)):
                 self.set(k, v)
             if ang is not None:
                 self.set("notch_ang", ang)
@@ -1654,7 +1655,7 @@ class Main(QMainWindow):
         for i, k in enumerate(SKEYS):
             if k in data:
                 self.settings[i] = float(data[k])
-            elif k.startswith("laser_"):      # older profile: never inherit it from the previous character
+            elif k in ("laser_on", "laser_side", "notch_ffs", "ffs_x"):   # older profile: never inherit these from the previous character
                 self.settings[i] = float(SETTINGS[k][0])
 
     def save_profile(self):
@@ -2115,9 +2116,9 @@ class Main(QMainWindow):
 
     def current_preset_name(self):
         cur = tuple(int(self.S(k) >= 0.5) for k in ("notch_diag", "notch_wd", "notch_sd", "notch_ff", "notch_cust",
-                                                     "notch_md"))
-        for name, (d, wd, sd, ff, cu, _a, md) in NOTCH_PRESETS.items():
-            if (d, wd, sd, ff, cu, md) == cur:
+                                                     "notch_md", "notch_ffs"))
+        for name, (d, wd, sd, ff, cu, _a, md, ffs) in NOTCH_PRESETS.items():
+            if (d, wd, sd, ff, cu, md, ffs) == cur:
                 return name
         return "custom"
 

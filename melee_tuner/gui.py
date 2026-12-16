@@ -191,7 +191,7 @@ class App:
                   ("Stick shaping", ["center_dz", "snap_deg", "csnap_deg", "reach"]),
                   ("Gate", ["gate_mode", "oct_diag"]),
                   ("Notches", ["notch_on", "_presets", "notch_snap", "notch_diag", "notch_wd", "wd_y",
-                               "notch_md", "md_x", "notch_sd", "sd_y", "notch_ff", "ff_ang", "notch_cust", "notch_ang"]),
+                               "notch_md", "md_x", "notch_sd", "sd_y", "notch_ff", "ff_ang", "notch_ffs", "ffs_x", "notch_cust", "notch_ang"]),
                   ("Triggers & rumble", ["trig_full", "trig_dead", "rumble"]),
                   ("Macros", ["macro_on", "jumpsquat"])]
         for title, keys in groups:
@@ -284,9 +284,10 @@ class App:
         if name == "Off":
             self.set("notch_on", 0)
         else:
-            d, wd, sd, ff, cu, ang, md = NOTCH_PRESETS[name]
+            d, wd, sd, ff, cu, ang, md, ffs = NOTCH_PRESETS[name]
             for k, v in (("notch_on", 1), ("notch_diag", d), ("notch_wd", wd), ("notch_sd", sd),
-                         ("notch_ff", ff), ("notch_cust", cu), ("notch_md", md)):
+                         ("notch_ff", ff), ("notch_cust", cu), ("notch_md", md),
+                         ("notch_ffs", ffs)):
                 self.set(k, v)
             if ang is not None:
                 self.set("notch_ang", ang)

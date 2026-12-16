@@ -32,6 +32,24 @@ class T(unittest.TestCase):
         self.assertEqual(snap_notches(*p(33, 0.3), melee_notches(30.47), 4), p(33, 0.3))
 
 
+class SteepFirefoxTests(unittest.TestCase):
+    def test_exact_x_both_sides_and_not_straight_up(self):
+        from melee_tuner.gate import FFS_X, build_notches, shape_gate, snap_notches2
+        n = build_notches(True, False, 0.3125, False, 0.675, False, 20, False, 30, 1, 0.7, ffs_on=True)
+        for raw_x in (0.30, 0.34, 0.36):        # 0.36 / 0.85 is the user's screenshot position
+            for s in (1, -1):
+                x, y = snap_notches2(*shape_gate(s * raw_x, 0.95, 1, 0.7), n, 4)
+                self.assertAlmostEqual(x, s * FFS_X, places=6)
+                self.assertGreater(y, 0.8)
+                self.assertGreater(abs(x), 0.2875)
+
+    def test_straight_up_and_diagonal_not_pulled(self):
+        from melee_tuner.gate import build_notches, snap_notches2
+        n = build_notches(False, False, 0.3125, False, 0.675, False, 20, False, 30, 1, 0.7, ffs_on=True)
+        for p in ((0.0, 1.0), (0.7, 0.7)):
+            self.assertEqual(snap_notches2(*p, n, 4), p)
+
+
 if __name__ == "__main__":
     unittest.main()
 
