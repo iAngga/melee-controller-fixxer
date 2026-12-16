@@ -30,9 +30,36 @@ class CharacterTests(unittest.TestCase):
         self.assertEqual(starter_overrides("Falco")["jumpsquat"], 5)
 
 
+def practicing():
+    t = Trainer()
+    t.set_active(True)
+    return t
+
+
 class TrainerTests(unittest.TestCase):
-    def test_wavedash_flat_vs_good(self):
+    def test_counts_nothing_until_started(self):
         t = Trainer()
+        for _ in range(3):
+            t.frame(0, 0, 0, 0); t.frame(0.95, -0.31, 0, 1.0); t.frame(-0.95, 0, 0, 0)
+        self.assertEqual(sum(d.total for d in t.drills.values()), 0)
+
+    def test_airdodge_is_not_a_shield_drop(self):
+        t = practicing()
+        for _ in range(3):
+            t.frame(0.7, -0.7, 0, 0); t.frame(0.7, -0.7, 0, 1.0); t.frame(0, 0, 0, 0)
+        self.assertEqual(t.drills["Shield drop"].total, 0)
+
+    def test_classify_has_no_success_rate_but_target_does(self):
+        t = practicing()
+        t.frame(0, 0, 0, 0); t.frame(0.9, 0, 0, 0)
+        self.assertEqual((t.drills["Tilt / smash"].total, t.tally["smash"]), (0, 1))
+        t.want_smash = False
+        t.frame(0, 0, 0, 0); t.frame(0.9, 0, 0, 0)
+        d = t.drills["Tilt / smash"]
+        self.assertEqual((d.ok, d.total), (0, 1))
+
+    def test_wavedash_flat_vs_good(self):
+        t = practicing()
         t.frame(0.95, -0.25, 0, 0); t.frame(0.95, -0.25, 0, 1.0)
         t.frame(0, 0, 0, 0)
         t.frame(0.95, -0.31, 0, 0); t.frame(0.95, -0.31, 0, 1.0)
@@ -40,7 +67,7 @@ class TrainerTests(unittest.TestCase):
         self.assertEqual((d.ok, d.total), (1, 2))
 
     def test_shield_drop(self):
-        t = Trainer()
+        t = practicing()
         for y in (0, -0.4, -0.675):
             t.frame(0, y, 0.5, 0)
         t.frame(0, 0, 0.5, 0)
@@ -50,7 +77,7 @@ class TrainerTests(unittest.TestCase):
         self.assertEqual((d.ok, d.total), (1, 2))
 
     def test_tilt_vs_smash(self):
-        t = Trainer()
+        t = practicing()
         t.frame(0, 0, 0, 0); t.frame(0.5, 0, 0, 0); t.frame(0.9, 0, 0, 0)
         self.assertEqual(t.drills["Tilt / smash"].last, "smash")
         t.frame(0, 0, 0, 0)
@@ -59,7 +86,7 @@ class TrainerTests(unittest.TestCase):
         self.assertEqual(t.drills["Tilt / smash"].last, "tilt")
 
     def test_dashback(self):
-        t = Trainer()
+        t = practicing()
         for x in (0.9, 0.0, -0.9):
             t.frame(x, 0, 0, 0)
         for x in (-0.5, -0.5, 0.9):    # wait, coming from -0.9 to +0.9 through -0.5 is same side: fine

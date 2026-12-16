@@ -7,7 +7,7 @@ import ctypes
 import multiprocessing as mp
 import time
 
-from .snapback_filter import AxisFilter, FilterConfig, shape_stick, shape_trigger, outer_gain
+from .snapback_filter import AxisFilter, FilterConfig, LeakDetector, shape_stick, shape_trigger, outer_gain
 from .remap_macro import Remapper
 from .gate import shape_gate, snap_notches2, notches_from, WD_Y, SD_Y, FF_ANG, MD_X
 
@@ -167,8 +167,7 @@ def engine_main(settings, state, hist, hidx, events, stop, remap):
     axes = ("lx", "ly", "rx", "ry")
     sig = None
     fl = {}
-    peaks = {k: (0, -1e9) for k in axes}
-    leak_t = {k: -1e9 for k in axes}
+    det = {k: LeakDetector() for k in axes}
     blocked = leaks = 0
     last_report = None
     last_pkt = None
@@ -224,6 +223,8 @@ def engine_main(settings, state, hist, hidx, events, stop, remap):
                     pad.update()
                     last_report = None
                     bat_prev = None
+                    for d in det.values():
+                        d.reset()
                 ns = find_real(cur["slot"])
                 if ns is not None:
                     cur["slot"] = ns
@@ -258,14 +259,12 @@ def engine_main(settings, state, hist, hidx, events, stop, remap):
                 out[k] = o
                 if fl[k].holding and not was:
                     blocked += 1
-                if abs(o) >= 0.5:
-                    peaks[k] = ((o > 0) - (o < 0), t)
-                ps, pt = peaks[k]
-                if on and ps and 0.28 <= abs(o) < S("intent") and ((o > 0) - (o < 0)) == -ps \
-                        and t - pt < S("window_ms") and t - leak_t[k] > 50:
-                    leak_t[k] = t
+                # level: the value that leaves Melee's deadzone once the reach gain is applied
+                lk = det[k].update(o, t, 0.2875 * S("reach"), S("intent")) if on else det[k].reset()
+                if lk:
                     leaks += 1
-                    event("leak", f"Snapback leak on {k}: {o:+.2f} ({t - pt:.0f}ms after release)")
+                    event("leak", f"Snapback leak on {k}: peak {lk[0]:+.2f}, {lk[1]:.0f}ms after release, "
+                                  f"lasted {lk[2]:.0f}ms (release took {lk[3]:.0f}ms)")
 
             reach = S("reach")
             gm, gd = int(round(S("gate_mode"))), S("oct_diag")

@@ -1100,14 +1100,18 @@ class Main(QMainWindow):
     def build_trainer(self):
         w, lay, head = self.page("Input trainer",
                                  "Reads this app's output once per Melee frame and grades your inputs. "
-                                 "Practice in game or in training mode; results update live.")
+                                 "Press Start practice first: nothing is counted otherwise, so matches "
+                                 "stay out of your stats.")
+        self.practice_btn = button("Start practice", self.trainer_toggle)
+        head.addWidget(self.practice_btn)
         head.addWidget(button("Reset", self.trainer_reset))
         self.drill_ui = {}
         for name, hint in (("Wavedash", "Trigger press with the stick down-sideways. Y must be past the "
                                         "deadzone (23u) or the airdodge goes flat."),
                            ("Shield drop", "Hold shield, push down. First frame past -53u must stay at or "
                                            "above -55u (vanilla window)."),
-                           ("Tilt / smash", "From neutral: reaching 0.8 within 2 frames = smash, otherwise tilt."),
+                           ("Tilt / smash", "From neutral: reaching 0.8 within 2 frames = smash, otherwise tilt. "
+                                            "Pick a drill target to get a success rate."),
                            ("Dashback", "Dash one way, then the other. No frame may sit in the opposite "
                                         "tilt zone on the way.")):
             c, cl = card(name)
@@ -1573,6 +1577,16 @@ class Main(QMainWindow):
         self.add_log("ok", f"Profile active: {name}")
 
     # ---------- trainer ----------
+    def trainer_toggle(self):
+        on = not self.trainer.active
+        self.trainer.set_active(on)
+        self.practice_btn.setText("Stop practice" if on else "Start practice")
+        if not on:
+            self.commit_history()
+        self.add_log("info", "Practice started: inputs are being graded." if on else
+                     "Practice stopped: results saved.")
+        self.update_trainer_ui()
+
     def trainer_reset(self):
         self.commit_history()
         self.trainer.reset()
@@ -1583,7 +1597,13 @@ class Main(QMainWindow):
         for name, (rate, info, dots) in self.drill_ui.items():
             d = self.trainer.drills[name]
             rate.setText(f"{d.rate:.0f}%" if d.total else "–")
-            info.setText(f"{d.ok}/{d.total}   last: {d.last}" if d.total else "No attempts yet.")
+            if name == "Tilt / smash" and self.trainer.want_smash is None and d.last:
+                n = self.trainer.tally
+                rate.setText("–")
+                info.setText(f"{n['tilt']} tilt · {n['smash']} smash   last: {d.last}   (not graded)")
+            else:
+                info.setText(f"{d.ok}/{d.total}   last: {d.last}" if d.total else
+                             "No attempts yet." if self.trainer.active else "Paused: press Start practice.")
             dots.setText("".join(f"<span style='color:{OK if ok else WARN}'>●</span>" for ok in d.history))
 
     # ---------- calibration ----------

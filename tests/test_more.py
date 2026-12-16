@@ -69,6 +69,12 @@ class SnapTuneTests(unittest.TestCase):
         self.assertGreater(s["intent"], m["rebound_peak"])
         self.assertIsNone(suggest([m] * 2))
 
+    def test_clean_flicks_do_not_weaken_the_filter(self):
+        from melee_tuner.snaptune import suggest
+        s = suggest([{"release_ms": 5, "rebound_peak": 0.2, "rebound_end_ms": 0}] * 10)
+        self.assertGreaterEqual(s["fast_ms"], 55)
+        self.assertGreaterEqual(s["window_ms"], 100)
+
 
 class ShareTests(unittest.TestCase):
     def test_code_roundtrip(self):

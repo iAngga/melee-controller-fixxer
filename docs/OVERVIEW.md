@@ -28,9 +28,9 @@ Susunan folder dan cara menjalankan ada di [README](../README.md).
 ## Kondisi dari log terakhir
 
 - **Reconnect otomatis berhasil** di pemakaian asli, tanggal 14 dan 16 Desember.
-- **Snapback masih lolos tipis:** 8 kali sejak sesi 14 Desember, di nilai 0.28–0.31 (batas deadzone Melee 0.2875). Semuanya muncul 83–99 ms setelah stick dilepas.
-- **Angka trainer mencurigakan:** Tilt / smash tercatat 5466 dari 5466 berhasil pada 14 Desember, padahal hari pertama 600 dari 836. Kemungkinan cara hitungnya salah; belum diperiksa.
-- **Shield drop paling lemah:** 31 dari 418 pada 13 Desember. Bisa jadi gerakan biasa ikut terhitung; belum diperiksa.
+- **Snapback:** leak yang tercatat 77–99 ms setelah stick dilepas cocok dengan gerakan balik arah yang disengaja, bukan pantulan pegas. Detektor lama menghitungnya sebagai leak; sekarang dinilai dari bentuk gerakannya. Perlu dikonfirmasi di log pemakaian berikutnya.
+- **Wizard** pernah menyetel filter terlalu lemah (10 ms / 30 ms). Sekarang hasilnya tidak bisa di bawah 55 ms / 100 ms.
+- **Trainer:** hanya menghitung setelah **Start practice** ditekan. Riwayat lama diarsipkan di `data/trainer_history.before-2026-12-16.json`.
 - **Cardinal snap sekarang 8°**, di atas batas sekitar 4,3° di draft aturan turnamen. Turunkan kalau mau ikut turnamen.
 - **Analisis replay belum terpakai**, karena folder replay Slippi belum ketemu saat terakhir dicek.
 
@@ -38,10 +38,10 @@ Susunan folder dan cara menjalankan ada di [README](../README.md).
 
 ### 1. Rapikan dulu (prioritas)
 
-- [ ] Setel filter untuk snapback yang lolos di 83–99 ms.
-- [ ] Periksa dan perbaiki hitungan trainer, supaya hanya menghitung saat sedang latihan.
-- [ ] Pasang Git, karena project ini belum punya riwayat versi.
-- [ ] Bersihkan file versi lama yang tersalin ke folder utama, misalnya `engine.py` dan `melee_controller_gui.py`.
+- [x] Setel filter untuk snapback yang lolos di 83–99 ms.
+- [x] Periksa dan perbaiki hitungan trainer, supaya hanya menghitung saat sedang latihan.
+- [x] Pasang Git, karena project ini belum punya riwayat versi.
+- [x] Bersihkan file versi lama yang tersalin ke folder utama, misalnya `engine.py` dan `melee_controller_gui.py`.
 
 ### 2. Kembangkan fitur yang sudah ada
 

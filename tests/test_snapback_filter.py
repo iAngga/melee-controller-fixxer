@@ -1,6 +1,6 @@
 import math
 import unittest
-from melee_tuner.snapback_filter import AxisFilter, shape_stick, shape_trigger
+from melee_tuner.snapback_filter import AxisFilter, LeakDetector, shape_stick, shape_trigger
 
 
 class TweakTests(unittest.TestCase):
@@ -65,6 +65,41 @@ class Tests(unittest.TestCase):
             s.append((50 + i, math.exp(-i / 25) * math.cos(i * math.pi / 20)))
         out = run(AxisFilter(), s)
         self.assertTrue(all(abs(o) < 0.28 for o in out[60:]))
+
+
+def leaks(samples, filt=None):
+    d = LeakDetector()
+    out = [(filt.update(v, t) if filt else v, t) for t, v in samples]
+    return [r for r in (d.update(v, t, 0.279, 0.55) for v, t in out) if r]
+
+
+def ring(peak, half=20):
+    return [(t, 1.0) for t in range(50)] + [
+        (50 + i, math.exp(-i / peak) * math.cos(i * math.pi / half)) for i in range(200)]
+
+
+class LeakTests(unittest.TestCase):
+    def test_unfiltered_rebound_is_reported(self):
+        r = leaks(ring(25))
+        self.assertGreaterEqual(len(r), 1)
+        self.assertLess(r[0][0], -0.28)
+
+    def test_filtered_rebound_is_clean(self):
+        self.assertEqual(leaks(ring(25), AxisFilter()), [])
+
+    def test_slow_turn_to_other_side_is_not_a_leak(self):
+        # crosses -0.28 about 90 ms after leaving +0.5: what the old detector logged
+        s = [(t, 1.0) for t in range(50)] + [(50 + i, max(-1.0, 1.0 - i * 0.0087)) for i in range(300)]
+        self.assertEqual(leaks(s, AxisFilter()), [])
+
+    def test_held_opposite_tilt_is_not_a_leak(self):
+        s = [(t, 1.0) for t in range(50)] + [(50 + i, max(-0.4, 1.0 - i * 0.0087)) for i in range(400)]
+        s += [(450 + i, 0.0) for i in range(20)]
+        self.assertEqual(leaks(s, AxisFilter()), [])
+
+    def test_window_too_short_is_reported(self):
+        from melee_tuner.snapback_filter import FilterConfig
+        self.assertTrue(leaks(ring(60), AxisFilter(FilterConfig(window_ms=30, fast_ms=10))))
 
 
 if __name__ == "__main__":

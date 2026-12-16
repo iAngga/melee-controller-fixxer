@@ -3,11 +3,15 @@
 The game state is unknown, so each drill is defined by the input pattern alone:
 - Wavedash: on the frame the digital trigger is pressed with the stick down-sideways,
   Y must be past the deadzone (|y| >= 0.2875) and below center; reports angle + length class.
-- Shield drop: while shield is held (analog >= 0.3), the first frame the stick passes
+- Shield drop: shield must already be up (analog >= 0.3) with the stick above -0.3, so airdodges
+  and wavedashes pressed with the stick down are not attempts. Then the first frame it passes
   y <= -0.6625 must land at y >= -0.6875 (vanilla window); deeper = spotdodge risk.
 - Tilt vs smash: stick leaves the deadzone; reaching >= 0.8 within 2 frames = smash, else tilt.
+  Graded only when a target is chosen; "just classify" keeps a tally and no success rate.
 - Dashback: from >= 0.8 one side to >= 0.8 the other side; any frame stuck in the opposite
   tilt zone (0.2875..0.8) on the way = failed (that frame would be a turnaround/tilt).
+
+Nothing is counted until `active` is set (Start practice), so normal matches stay out of the stats.
 """
 import math
 from collections import deque
@@ -42,22 +46,34 @@ class Drill:
 
 class Trainer:
     def __init__(self):
+        self.active = False
+        self.tally = {"tilt": 0, "smash": 0}
+        self.want_smash = None    # None = just classify, True/False = drill target
         self.drills = {k: Drill(k) for k in ("Wavedash", "Shield drop", "Tilt / smash", "Dashback")}
+        self.clear_motion()
+
+    def clear_motion(self):
         self.prev = None
-        self.shield_armed = True
+        self.shield_armed = False
         self.ts_leave = None      # frames since stick left deadzone (x)
         self.ts_side = 0
         self.db_from = 0          # dashback: side we came from
         self.db_bad = False
         self.db_frames = 0
-        self.want_smash = None    # None = just classify, True/False = drill target
+
+    def set_active(self, on):
+        self.active = on
+        self.clear_motion()       # a half-seen motion must not count across a pause
 
     def reset(self):
+        self.tally = {"tilt": 0, "smash": 0}
         for d in self.drills.values():
             d.reset()
 
     def frame(self, x, y, lt, rt):
         """One Melee frame of output values (-1..1 sticks, 0..1 triggers)."""
+        if not self.active:
+            return
         p = self.prev or (0.0, 0.0, 0.0, 0.0)
         self.prev = (x, y, lt, rt)
         trig = max(lt, rt)
@@ -80,7 +96,7 @@ class Trainer:
                 ok = -y <= SD_HI
                 self.drills["Shield drop"].record(ok, f"Y {y * 80:.0f}u " + ("in window" if ok else "too deep (spotdodge)"))
         else:
-            self.shield_armed = True
+            self.shield_armed = False
 
         # Tilt vs smash (x axis, from neutral)
         if abs(p[0]) < DZ <= abs(x):
@@ -111,7 +127,8 @@ class Trainer:
 
     def finish_ts(self, smash):
         if self.want_smash is None:
-            self.drills["Tilt / smash"].record(True, "smash" if smash else "tilt")
+            self.tally["smash" if smash else "tilt"] += 1
+            self.drills["Tilt / smash"].last = "smash" if smash else "tilt"
         else:
             ok = smash == self.want_smash
             self.drills["Tilt / smash"].record(ok, ("smash" if smash else "tilt") + (" (ok)" if ok else " (wrong)"))
@@ -136,6 +153,8 @@ class TrainerHistory:
 
     def commit(self, trainer, day):
         import json
+        if not any(d.total > self.saved.get(n, (0, 0))[1] for n, d in trainer.drills.items()):
+            return
         today = self.data.setdefault(day, {})
         for name, d in trainer.drills.items():
             prev = self.saved.get(name, (0, 0))
