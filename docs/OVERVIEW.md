@@ -17,6 +17,7 @@ Engine jalan di proses terpisah, jadi tampilan aplikasi tidak memperlambat input
 | **Stick** | Filter snapback, deadzone, bentuk gate, notch (wavedash max/min, shield drop, firefox, custom) |
 | **Kalibrasi** | Wizard awal, kalibrasi center dan putaran stick, tuner snapback otomatis |
 | **Tombol** | Remap, macro, titik tekan shield, hotkey dari controller |
+| **Falco / Fox** | Laser assist: B jadi laser walau stick miring ke samping (tidak legal turnamen) |
 | **Profil** | Profil per karakter, share lewat file atau kode |
 | **Latihan** | Trainer 4 drill dengan riwayat harian, analisis replay Slippi |
 | **Dolphin** | Setel config otomatis dengan backup, auto sync slot XInput |

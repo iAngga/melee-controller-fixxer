@@ -26,7 +26,7 @@ The real pad is read, filtered, and re-sent as a virtual Xbox 360 pad through Vi
 
 ## Features
 Snapback filter · gate shapes · notch presets (wavedash / shield drop / firefox) · ruleset check ·
-character profiles (Back + D-pad) · controller hotkeys (Back + A/B/X/Y/Start) · input trainer with history ·
+character profiles (Back + D-pad) · laser assist (Back + D-pad up) · controller hotkeys (Back + A/B/X/Y/Start) · input trainer with history ·
 stick calibration + auto snapback tuner · Slippi replay analysis · OBS input display
 (`http://127.0.0.1:8765/`) · in-game overlay · share codes (`MT1:`) · Dolphin config apply + auto sync ·
 tray + start with Windows.
