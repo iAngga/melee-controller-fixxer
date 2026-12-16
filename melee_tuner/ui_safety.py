@@ -171,6 +171,7 @@ class SafetyMixin:
         self.load_profile(silent=True)
         self.set_history = SettingsHistory(os.path.join(g.DATA, "settings_history.json"))
         self.history.reload()
+        self.health.reload()
         self.sync_ui()
         self.sync_remap()
         self.sync_tourney()
@@ -209,7 +210,8 @@ class SafetyMixin:
             self.on_session_end(done)
 
     def on_session_end(self, _summary):
-        pass
+        if self.advice_run():
+            self.add_log("info", "Snapback check has a suggestion: see Tuning.")
 
     def session_card(self):
         c, cl = g.card("Last sessions")

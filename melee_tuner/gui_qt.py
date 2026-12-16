@@ -708,9 +708,10 @@ class Overlay(QWidget):
 # ---------------------------------------------------------------- main window
 from .ui_safety import SafetyMixin  # noqa: E402  (these need the helpers above)
 from .ui_controller import ControllerMixin  # noqa: E402
+from .ui_stick import StickMixin  # noqa: E402
 
 
-class Main(ControllerMixin, SafetyMixin, QMainWindow):
+class Main(StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
     def __init__(self, start_hidden=False):
         super().__init__()
         self.setWindowTitle("Melee Tuner")
@@ -746,6 +747,7 @@ class Main(ControllerMixin, SafetyMixin, QMainWindow):
         self.load_profile(silent=True)
         self.init_history()
         self.init_sessions()
+        self.init_health()
         self.build()
         self.build_tray()
         self.build_activation_server()
@@ -867,7 +869,8 @@ class Main(ControllerMixin, SafetyMixin, QMainWindow):
 
         add_page("Home", "⌂", self.scroll(self.build_home()))
         add_page("Setup", "◎", self.inner_tabs([("Calibrate", self.build_calibration()),
-                                                ("Button test", self.build_buttons())]))
+                                                ("Button test", self.build_buttons()),
+                                                ("Stick health", self.build_health())], key="setup_tabs"))
         add_page("Tuning", "⚙", self.scroll(self.build_tuning()))
         add_page("Profiles", "☰", self.inner_tabs([("Characters", self.build_profiles()),
                                                    ("Remap && Dolphin", self.build_remap()),
@@ -1084,6 +1087,8 @@ class Main(ControllerMixin, SafetyMixin, QMainWindow):
         cl.addWidget(label("Not sure? Run the setup wizard: it measures your stick and picks these for you.",
                            "dim", True))
         lay.addWidget(c)
+        lay.addWidget(self.notch_card())
+        lay.addWidget(self.advice_card())
         self.adv_box = self.build_settings()
         lay.addWidget(self.adv_box)
         lay.addStretch()
@@ -1417,6 +1422,7 @@ class Main(ControllerMixin, SafetyMixin, QMainWindow):
             cb.activated.connect(lambda _i, slot=slot, cb=cb: self.set_remap(slot, cb.currentData()))
             grid.addWidget(cb, r, 1)
             grid.addWidget(self.listen_button(slot), r, 2)
+            grid.setColumnStretch(1, 1)
             self.combos[slot] = cb
         cl.addLayout(grid)
         lay.addWidget(c)
@@ -2378,6 +2384,8 @@ class Main(ControllerMixin, SafetyMixin, QMainWindow):
     # ---------- timers ----------
     def fast_tick(self):
         s = self.state
+        if s[SI["connected"]]:
+            self.health.update(s[SI["rlx"]], s[SI["rly"]])
         self.trainer.jumpsquat = int(self.S("jumpsquat"))
         self.trainer.frame(s[SI["olx"]], s[SI["oly"]], s[SI["olt"]], s[SI["ort"]],
                            to_gc(int(s[SI["obuttons"]])), s[SI["rlx"]])
@@ -2404,6 +2412,7 @@ class Main(ControllerMixin, SafetyMixin, QMainWindow):
         self.track_changes()
         self.history_tick()
         self.session_tick()
+        self.health_tick()
         self.update_legal()
         self.check_dolphin_sync()
         self.check_reconnect()
@@ -2436,6 +2445,8 @@ class Main(ControllerMixin, SafetyMixin, QMainWindow):
         self.update_buttons()
         self.update_home()
         self.pad.update()
+        if self.notch_editor.isVisible():
+            self.notch_editor.update()
         self.graph.update()
         if self.calib:
             self.polar.update()
@@ -2487,6 +2498,7 @@ class Main(ControllerMixin, SafetyMixin, QMainWindow):
         self.obs.stop()
         self.overlay.hide()
         self.save_profile()
+        self.health.commit(time.strftime("%Y-%m-%d"))
         self.stop_ev.set()
         if self.proc:
             self.proc.join(2)
