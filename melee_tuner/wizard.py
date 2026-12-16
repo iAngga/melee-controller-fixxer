@@ -9,7 +9,7 @@ import time
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel,
-                               QPushButton, QStackedWidget, QVBoxLayout, QWidget)
+                               QPushButton, QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
 
 from . import dolphin, snaptune
 from .calibration import analyze_center, analyze_spin
@@ -26,7 +26,8 @@ class SetupWizard(QDialog):
         self.c = dict(ACCENT=ACCENT, BG=BG, CARD=CARD, DIM=DIM, LINE=LINE, OK=OK, OUT=OUT, WARN=WARN)
         self.m = main
         self.setWindowTitle("Melee Tuner · Setup")
-        self.setMinimumSize(720, 560)
+        self.setMinimumSize(600, 420)
+        self.resize(760, 600)
         self.setStyleSheet(f"QDialog{{background:{PANEL};}}")
         self.result = {}
         self.sampling = None
@@ -59,7 +60,11 @@ class SetupWizard(QDialog):
         self.pages = [self.p_connect(), self.p_center(), self.p_spin(), self.p_snap(),
                       self.p_style(), self.p_dolphin(), self.p_done()]
         for p in self.pages:
-            self.stack.addWidget(p)
+            sa = QScrollArea()               # small windows scroll instead of clipping
+            sa.setWidgetResizable(True)
+            sa.setFrameShape(QFrame.NoFrame)
+            sa.setWidget(p)
+            self.stack.addWidget(sa)
 
         nav = QHBoxLayout()
         self.btn_skip = self.mkbtn("Skip setup", self.reject)
@@ -179,8 +184,8 @@ class SetupWizard(QDialog):
         w, lay = self.page("Your style", "Pick how much control you want. You can switch any time in the header.")
         self.mode_grp = QButtonGroup(self)
         row = QHBoxLayout()
-        for i, (t, d) in enumerate((("Beginner", "Simple presets, one click each. Recommended."),
-                                    ("Advanced", "Every slider, remap, macros and ruleset details."))):
+        for i, (t, d) in enumerate((("Beginner", "One-click presets.\nRecommended."),
+                                    ("Advanced", "Every slider,\nmacros and details."))):
             b = QPushButton(f"{t}\n{d}")
             b.setObjectName("seg")
             b.setCheckable(True)

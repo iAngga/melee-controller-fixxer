@@ -13,7 +13,7 @@ from struct import error as struct_error
 import sys
 import time
 
-from PySide6.QtCore import Qt, QTimer, QPointF, QRectF, Signal
+from PySide6.QtCore import Qt, QTimer, QPointF, QRectF, Signal, QSize
 from PySide6.QtGui import (QAction, QColor, QFont, QIcon, QKeySequence, QPainter, QPainterPath,
                            QPen, QPixmap, QPolygonF, QShortcut, QBrush, QTransform)
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QFrame, QGridLayout,
@@ -106,6 +106,8 @@ QTabBar::tab {{ background: transparent; color: {DIM}; padding: 8px 8px; font-we
 QTabBar::tab:selected {{ color: white; border-bottom: 2px solid {ACCENT}; }}
 QTabBar::tab:hover {{ color: white; }}
 QListWidget {{ background: {BG}; border: none; border-radius: 8px; font-family: Consolas; font-size: 10pt; }}
+QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
+QPushButton#chip:checked {{ background: {ACCENT}; color: white; }}
 QScrollBar:vertical {{ background: transparent; width: 9px; }}
 QScrollBar::handle:vertical {{ background: {LINE}; border-radius: 4px; min-height: 30px; }}
 QScrollBar:horizontal {{ background: transparent; height: 9px; }}
@@ -206,6 +208,74 @@ def label(text, name=None, wrap=False):
     return l
 
 
+class ElidedLabel(QLabel):
+    """Single-line label that shrinks (with ... at the end) instead of forcing the window wider."""
+    def __init__(self, text=""):
+        super().__init__()
+        self._full = text
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.setMinimumWidth(0)
+
+    def setText(self, t):
+        if t != self._full:
+            self._full = t
+            self.setToolTip(t)
+            self._elide()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._elide()
+
+    def _elide(self):
+        QLabel.setText(self, self.fontMetrics().elidedText(self._full, Qt.ElideRight, max(0, self.width())))
+
+
+class WrapCheck(QCheckBox):
+    """QCheckBox whose text word-wraps. A plain QCheckBox forces the page as wide as its longest text."""
+    IND = 26
+
+    def __init__(self, text=""):
+        super().__init__()
+        self.lbl = QLabel(text, self)
+        self.lbl.setWordWrap(True)
+        self.lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.lbl.setStyleSheet("background: transparent;")
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+
+    def setText(self, t):
+        self.lbl.setText(t)
+        self.updateGeometry()
+
+    def hitButton(self, pos):
+        return self.rect().contains(pos)     # the text is clickable too, not only the box
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, w):
+        return max(22, self.lbl.heightForWidth(max(40, w - self.IND)))
+
+    def sizeHint(self):
+        return QSize(260, self.heightForWidth(260))
+
+    def minimumSizeHint(self):
+        return QSize(120, self.heightForWidth(120))
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.lbl.setGeometry(self.IND, 0, max(40, self.width() - self.IND), self.height())
+
+
+def reflow(grid, widgets, cols):
+    """Re-place widgets in a QGridLayout with `cols` columns (used to go 2 -> 1 column on narrow pages)."""
+    for w in widgets:
+        grid.removeWidget(w)
+    for i, w in enumerate(widgets):
+        grid.addWidget(w, i // cols, i % cols)
+    for c in range(2):
+        grid.setColumnStretch(c, 1 if c < cols else 0)
+
+
 def button(text, cb, kind=None):
     b = QPushButton(text)
     if kind:
@@ -245,7 +315,8 @@ class PadView(QWidget):
     def __init__(self, win):
         super().__init__()
         self.w = win
-        self.setMinimumHeight(300)
+        self.small = False
+        self.setMinimumHeight(110)
 
     def S(self, k):
         return self.w.settings[SKEYS.index(k)]
@@ -254,8 +325,11 @@ class PadView(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.fillRect(self.rect(), QColor(PANEL))
-        k = min(self.width() / 760, self.height() / 400)
-        p.translate((self.width() - 760 * k) / 2, (self.height() - 400 * k) / 2)
+        # visible part of the 760x400 drawing is x 50..710, y 15..395: crop the empty margin so it draws bigger
+        VW, VH, X0, Y0 = 660, 380, 50, 15
+        k = min(self.width() / VW, self.height() / VH)
+        self.small = k < 0.62                  # too small for the secondary text
+        p.translate((self.width() - VW * k) / 2 - X0 * k, (self.height() - VH * k) / 2 - Y0 * k)
         p.scale(k, k)
         s = self.w.state
         cx = 380
@@ -325,7 +399,7 @@ class PadView(QWidget):
             p.drawEllipse(QPointF(0, 0), rx, ry)
             p.restore()
             p.setPen(QColor("white"))
-            p.setFont(QFont("Segoe UI", fs, QFont.Bold))
+            p.setFont(QFont("Segoe UI", fs + (4 if self.small else 0), QFont.Bold))
             p.drawText(QRectF(c.x() - 20, c.y() - 20, 40, 40), Qt.AlignCenter, text)
         face(QPointF(cx + 200, 165), 34, 34, 0, b & BTN["A"], "#21b36b", "A", 14)
         face(QPointF(cx + 140, 212), 20, 20, 0, b & BTN["B"], "#e0454c", "B")
@@ -346,7 +420,8 @@ class PadView(QWidget):
                    tint="#e2b93b")
         p.setPen(QColor(DIM))
         p.setFont(QFont("Segoe UI", 8))
-        p.drawText(QRectF(cx - 150, 378, 300, 16), Qt.AlignCenter, "Buttons show what the game receives")
+        if not self.small:
+            p.drawText(QRectF(cx - 150, 378, 300, 16), Qt.AlignCenter, "Buttons show what the game receives")
         p.end()
 
     def stick(self, p, cx, cy, r, raw, out, name, zones=True, tint=None):
@@ -412,16 +487,17 @@ class PadView(QWidget):
         p.setPen(QColor(DIM))
         p.setFont(QFont("Segoe UI", 9))
         p.drawText(QRectF(cx - r, cy - r - 22, 2 * r, 16), Qt.AlignCenter, name)
-        p.setFont(QFont("Consolas", 8))
-        p.drawText(QRectF(cx - 120, cy + r + 6, 240, 14), Qt.AlignCenter,
-                   f"raw {raw[0]:+.2f},{raw[1]:+.2f}   out {out[0]:+.2f},{out[1]:+.2f}")
+        if not getattr(self, "small", False):
+            p.setFont(QFont("Consolas", 8))
+            p.drawText(QRectF(cx - 120, cy + r + 6, 240, 14), Qt.AlignCenter,
+                       f"raw {raw[0]:+.2f},{raw[1]:+.2f}   out {out[0]:+.2f},{out[1]:+.2f}")
 
 
 class GraphView(QWidget):
     def __init__(self, win):
         super().__init__()
         self.w = win
-        self.setMinimumHeight(180)
+        self.setMinimumHeight(90)
 
     def paintEvent(self, _):
         p = QPainter(self)
@@ -612,6 +688,8 @@ class Main(QMainWindow):
         self.setWindowTitle("Melee Tuner")
         self.setWindowIcon(app_icon())
         self.resize(1400, 880)
+        self.setMinimumSize(640, 420)       # below this nothing can lay out; tiling WMs honour it
+        self.layout_mode = None
         self.settings = mp.Array("d", [SETTINGS[k][0] for k in SKEYS], lock=False)
         self.state = mp.Array("d", len(SI), lock=False)
         self.hist = mp.Array("f", HIST * 4, lock=False)
@@ -692,11 +770,13 @@ class Main(QMainWindow):
 
         # header: brand · mode switch · status · badges · engine button
         top = QHBoxLayout()
+        top.setSpacing(8)
         logo = QLabel()
         logo.setPixmap(shine_pixmap(30))
         top.addWidget(logo)
-        top.addWidget(label("Melee Tuner", "brand"))
-        top.addSpacing(16)
+        self.brand = label("Melee Tuner", "brand")
+        top.addWidget(self.brand)
+        top.addSpacing(8)
         self.mode_group = QButtonGroup(self)
         seg = QFrame()
         seg.setStyleSheet(f"QFrame{{background:{BG}; border:1px solid {LINE}; border-radius:8px;}}")
@@ -711,17 +791,26 @@ class Main(QMainWindow):
             self.mode_group.addButton(b, i)
             sl.addWidget(b)
         self.mode_group.idClicked.connect(lambda i: self.set_mode("advanced" if i else "beginner"))
+        seg.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)   # never squeezed: "Beginner" stays whole
         top.addWidget(seg)
-        top.addSpacing(16)
-        self.status = label("")
+        top.addSpacing(8)
+        self.status = ElidedLabel("")
         top.addWidget(self.status, 1)
+        self.live_btn = QPushButton("◉  Live")
+        self.live_btn.setObjectName("chip")
+        self.live_btn.setCheckable(True)
+        self.live_btn.setCursor(Qt.PointingHandCursor)
+        self.live_btn.toggled.connect(lambda _on: self.apply_layout(force=True))
+        self.live_btn.hide()
+        top.addWidget(self.live_btn)
         self.legal_badge = QPushButton("")
         self.legal_badge.setObjectName("chip")
         self.legal_badge.setCursor(Qt.PointingHandCursor)
         top.addWidget(self.legal_badge)
         self.char_badge = label("", "val")
         top.addWidget(self.char_badge)
-        top.addWidget(button("Setup wizard", self.open_wizard))
+        self.wiz_btn = button("Setup wizard", self.open_wizard)
+        top.addWidget(self.wiz_btn)
         self.btn_run = button("■  Stop", self.toggle_engine, "danger")
         top.addWidget(self.btn_run)
         v.addLayout(top)
@@ -737,8 +826,12 @@ class Main(QMainWindow):
         self.stack = QStackedWidget()
         self.pages = {}
 
+        self.nav_items = []
+
         def add_page(name, icon, widget):
             self.nav.addItem(QListWidgetItem(f"{icon}   {name}"))
+            self.nav_items.append((icon, name))
+            self.nav.item(self.nav.count() - 1).setToolTip(name)
             self.stack.addWidget(widget)
             self.pages[name] = self.stack.count() - 1
 
@@ -751,15 +844,16 @@ class Main(QMainWindow):
                                                    ("Replays", self.build_replays())]))
         add_page("System", "≡", self.scroll(self.build_system()))
         self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
+        self.nav.currentRowChanged.connect(lambda _i: self.live_btn.setChecked(False))   # compact: back to the page
+        self.nav.itemClicked.connect(lambda _i: self.live_btn.setChecked(False))
         self.nav.setCurrentRow(0)
         self.legal_badge.clicked.connect(lambda: self.goto("System"))
         body.addWidget(self.nav)
-        self.stack.setMinimumWidth(460)
+        self.stack.setMinimumWidth(300)
+        self.stack.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         body.addWidget(self.stack, 6)
 
         # live panel (always visible): controller + graph + snapback stats
-        live = QVBoxLayout()
-        live.setSpacing(10)
         self.pad = PadView(self)
         self.graph = GraphView(self)
         fr = QFrame(objectName="card")
@@ -778,9 +872,60 @@ class Main(QMainWindow):
         self.stats = label("")
         self.stats.setStyleSheet("font-size:11pt; font-weight:700; background:transparent;")
         fl.addWidget(self.stats)
-        live.addWidget(fr)
-        body.addLayout(live, 5)
+        self.live_frame = fr
+        self.body = body
+        body.addWidget(fr, 5)
         self.set_mode(self.cfg.get("mode", "beginner"), save=False)
+        self.apply_layout(force=True)
+
+    # ---------- responsive layout ----------
+    # wide   >= 1200 px : sidebar with labels (176), page, live panel proportional (original look)
+    # medium  860-1199  : icon-only sidebar (60), page, live panel fixed 340, graph only if tall enough
+    # compact  < 860    : icon-only sidebar, live panel hidden; header "Live" button swaps it in for the page
+    def layout_name(self):
+        w = self.width()
+        return "wide" if w >= 1200 else ("medium" if w >= 860 else "compact")
+
+    def apply_layout(self, force=False):
+        m = self.layout_name()
+        if m == self.layout_mode and not force:
+            self.fit_live()
+            return
+        self.layout_mode = m
+        wide, compact = m == "wide", m == "compact"
+        for i, (icon, name) in enumerate(self.nav_items):
+            self.nav.item(i).setText(f"{icon}   {name}" if wide else icon)
+            self.nav.item(i).setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter if wide else Qt.AlignCenter)
+        self.nav.setFixedWidth(176 if wide else 60)
+        self.nav.setStyleSheet("" if wide else "QListWidget#nav::item { padding: 11px 0px; }")
+        self.brand.setVisible(wide)
+        self.wiz_btn.setVisible(wide)
+        self.char_badge.setVisible(not compact)
+        self.live_btn.setVisible(compact)
+        if not compact:
+            self.live_btn.blockSignals(True)
+            self.live_btn.setChecked(False)
+            self.live_btn.blockSignals(False)
+        show_live = (not compact) or self.live_btn.isChecked()
+        self.live_frame.setVisible(show_live)
+        self.stack.setVisible(not (compact and show_live))
+        self.live_frame.setMinimumWidth(0)
+        self.live_frame.setMaximumWidth(340 if m == "medium" else 16777215)
+        self.body.setStretch(1, 6)
+        self.body.setStretch(2, 5)
+        self.fit_live()
+
+    def fit_live(self):
+        # graph needs ~90 px + pad ~110 px + header/stats ~70 px; otherwise drop the graph, keep the pad
+        self.graph.setVisible(self.height() >= 560 or (self.layout_mode == "compact" and self.height() >= 480))
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.apply_layout()
+        if hasattr(self, "home_grid"):
+            narrow = self.stack.width() < 560
+            reflow(self.home_grid, self.home_widgets, 1 if narrow else 2)
+            reflow(self.qa_grid, self.qa_widgets, 1 if narrow else 2)
 
     def goto(self, name):
         self.nav.setCurrentRow(self.pages[name])
@@ -799,6 +944,7 @@ class Main(QMainWindow):
         grid = QGridLayout()
         grid.setSpacing(10)
         self.home_cards = {}
+        self.home_widgets, self.qa_widgets = [], []
         for i, (key, title) in enumerate((("conn", "Controller"), ("profile", "Profile"),
                                           ("snap", "Snapback fix"), ("rules", "Ruleset"))):
             f = QFrame(objectName="stat")
@@ -810,7 +956,9 @@ class Main(QMainWindow):
             fl.addWidget(big)
             fl.addWidget(sub)
             grid.addWidget(f, i // 2, i % 2)
+            self.home_widgets.append(f)
             self.home_cards[key] = (big, sub)
+        self.home_grid = grid
         lay.addLayout(grid)
         c, cl = card("Quick actions")
         g = QGridLayout()
@@ -822,7 +970,10 @@ class Main(QMainWindow):
                 ("◫  Toggle overlay", lambda: self.toggle_overlay(), None),
                 ("✔  Make tournament-safe", self.make_safe, None)]
         for i, (t, cb, kind) in enumerate(acts):
-            g.addWidget(button(t, cb, kind), i // 2, i % 2)
+            b = button(t, cb, kind)
+            self.qa_widgets.append(b)
+            g.addWidget(b, i // 2, i % 2)
+        self.qa_grid = g
         cl.addLayout(g)
         lay.addWidget(c)
         c, cl = card("Activity log")
@@ -892,7 +1043,7 @@ class Main(QMainWindow):
         segrow("Shield press point", "shield", list(self.SHIELD_LEVELS),
                lambda o: (self.push_undo(), self.set("trig_full", self.SHIELD_LEVELS[o]), self.sync_ui()))
         segrow("Laser assist (Falco / Fox)", "laser", ["Off", "On"], lambda o: self.set_laser(o == "On"))
-        cl.addWidget(label("B always shoots a laser, even with the stick pushed sideways, and turnaround lasers still "
+        cl.addWidget(label("B shoots a laser even with the stick pushed sideways, and turnaround lasers still "
                            "work. For side B: hold the stick fully for 0.3 s first, or hold LB and press B. "
                            "In game: Back + D-pad up. Not tournament legal.", "dim", True))
         cl.addWidget(label("Not sure? Run the setup wizard: it measures your stick and picks these for you.",
@@ -995,7 +1146,7 @@ class Main(QMainWindow):
                              ("latency", "Latency & filter stats", True),
                              ("trainer", "Trainer results", True),
                              ("alltime", "Include older sessions (whole log file)", False)):
-            cb = QCheckBox(txt)
+            cb = WrapCheck(txt)
             cb.setChecked(on)
             cl.addWidget(cb)
             self.exp[key] = cb
@@ -1040,7 +1191,7 @@ class Main(QMainWindow):
             lay.addLayout(row)
             return
         if lo == 0 and hi == 1 and isinstance(d, int):
-            cb = QCheckBox(text)
+            cb = WrapCheck(text)
             cb.setChecked(self.settings[i] >= 0.5)
             cb.clicked.connect(lambda on, k=k: self.on_toggle(k, on))
             lay.addWidget(cb)
@@ -1281,9 +1432,9 @@ class Main(QMainWindow):
             cl.addWidget(sl)
             sl.wheelEvent = lambda e: e.ignore()
             self.dol_sl[key] = sl
-        self.dol_std = QCheckBox("Standard button mapping (required for the remap above)")
+        self.dol_std = WrapCheck("Standard button mapping (required for the remap above)")
         self.dol_std.setChecked(True)
-        self.dol_walk = QCheckBox("LB = walk modifier (50% stick)")
+        self.dol_walk = WrapCheck("LB = walk modifier (50% stick)")
         self.dol_walk.setChecked(True)
         cl.addWidget(self.dol_std)
         cl.addWidget(self.dol_walk)
@@ -1297,7 +1448,7 @@ class Main(QMainWindow):
         cl.addWidget(self.dol_status)
         lay.addWidget(c)
         c, cl = card("Auto sync")
-        self.cb_sync = QCheckBox("Keep Dolphin pointed at the virtual pad (updates the Device line if the "
+        self.cb_sync = WrapCheck("Keep Dolphin pointed at the virtual pad (updates the Device line if the "
                                  "XInput slot changes, with backup)")
         self.cb_sync.setChecked(self.cfg.get("auto_sync", True))
         self.cb_sync.clicked.connect(lambda on: (self.cfg.__setitem__("auto_sync", on), self.save_appcfg()))
@@ -1318,7 +1469,9 @@ class Main(QMainWindow):
         lay.addWidget(c)
         c, cl = card("Latency (live)")
         self.lat = label("")
-        self.lat.setStyleSheet("font-family:Consolas; font-size:10.5pt;")
+        self.lat.setStyleSheet("font-family:Consolas; font-size:10pt;")
+        self.lat.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)   # long monospace lines must not widen the page
+        self.lat.setWordWrap(True)
         cl.addWidget(self.lat)
         cl.addWidget(label("Keep spinning the stick so the controller interval is measured. Wired is "
                            "usually 1-4 ms; dongle / Bluetooth higher.", "dim", True))
@@ -1334,18 +1487,20 @@ class Main(QMainWindow):
         self.close_pick.currentIndexChanged.connect(
             lambda _i: (self.cfg.__setitem__("close_mode", self.close_pick.currentData()), self.save_appcfg()))
         row.addWidget(self.close_pick)
-        row.addStretch()
-        row.addWidget(button("Quit Melee Tuner", self.quit_app))
+        self.close_pick.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.close_pick.setMinimumContentsLength(12)
+        row.setStretch(1, 1)
         cl.addLayout(row)
+        cl.addWidget(button("Quit Melee Tuner", self.quit_app))
         cl.addWidget(label("Minimize keeps the engine running and the window on the taskbar. "
                            "Opening Melee Tuner again always brings this window back.", "dim", True))
-        self.cb_auto = QCheckBox("Start with Windows (minimized, engine on)")
+        self.cb_auto = WrapCheck("Start with Windows (minimized, engine on)")
         self.cb_auto.setChecked(autostart.enabled())
         self.cb_auto.clicked.connect(self.set_autostart)
         cl.addWidget(self.cb_auto)
         lay.addWidget(c)
         c, cl = card("Stream & overlay")
-        self.cb_obs = QCheckBox(f"Input display for OBS (Browser Source: http://127.0.0.1:{OBS_PORT}/ , 520×260)")
+        self.cb_obs = WrapCheck(f"Input display for OBS (Browser Source: http://127.0.0.1:{OBS_PORT}/ , 520×260)")
         self.cb_obs.clicked.connect(self.toggle_obs)
         cl.addWidget(self.cb_obs)
         row = QHBoxLayout()
@@ -1353,7 +1508,7 @@ class Main(QMainWindow):
                                                       self.add_log("info", "OBS URL copied."))))
         row.addWidget(button("Preview", lambda: os.startfile(f"http://127.0.0.1:{OBS_PORT}/")))
         cl.addLayout(row)
-        self.cb_overlay = QCheckBox("In-game overlay (always on top; drag to move; Back+Start toggles)")
+        self.cb_overlay = WrapCheck("In-game overlay (always on top; drag to move; Back+Start toggles)")
         self.cb_overlay.clicked.connect(self.toggle_overlay)
         cl.addWidget(self.cb_overlay)
         cl.addWidget(label("The overlay shows over Dolphin in windowed or borderless fullscreen, not exclusive "
