@@ -74,3 +74,6 @@ git push origin v0.1.1
 | `tests/` | unit tests |
 | `.github/workflows/release.yml` | release build |
 | `legacy/` | old command-line version |
+
+## License
+MIT, see [LICENSE](LICENSE). ViGEmBus is installed separately and has its own license.

@@ -21,6 +21,8 @@ jobs:
           python-version: "3.13"
 
       - name: Install
+        env:
+          VGAMEPAD_SKIP_VIGEMBUS_INSTALL: "true"   # its setup would open the ViGEmBus installer and wait forever
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
@@ -40,6 +42,7 @@ jobs:
         shell: pwsh
         run: |
           Copy-Item README.md, CHANGELOG.md dist/MeleeTuner/
+          Copy-Item LICENSE dist/MeleeTuner/
           Compress-Archive -Path dist/MeleeTuner/* -DestinationPath MeleeTuner-windows.zip
 
       - uses: actions/upload-artifact@v4

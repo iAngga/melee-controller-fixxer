@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.1.1 - 2026-12-18
+
+### Fixed
+- Release build no longer hangs: the ViGEmBus installer of `vgamepad` is skipped in CI.
+
+### Added
+- MIT license.
+
 ## v0.1.0 - 2026-12-18
 
 First public release.
