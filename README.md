@@ -46,6 +46,9 @@ real pad (XInput) ─► engine process ─► virtual Xbox 360 pad (ViGEm) ─�
 - Everything that can be unit tested lives outside Qt: `gate.py`, `laser.py`, `trainer.py`, `store.py`, `health.py`, `slp.py`, `remap_macro.py`, `snapback_filter.py`.
 
 ## Run from source
+Easiest: double-click **`run.bat`**. It checks Python, installs the packages if any are missing, checks that ViGEmBus is installed, then starts the app.
+
+By hand:
 Needs Python 3.11+ and ViGEmBus.
 
 ```powershell
