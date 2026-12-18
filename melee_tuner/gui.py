@@ -7,6 +7,7 @@ import json
 import math
 import multiprocessing as mp
 import os
+import sys
 import queue
 import subprocess
 import time
@@ -18,7 +19,8 @@ from .gate import GATE_NAMES, gate_radius, notches_from, NOTCH_PRESETS
 from . import dolphin
 from .remap_macro import BITS, BIT_NAMES, LT_FULL, RT_FULL, MACRO_SH, MACRO_WD, REMAP_LEN, GC_FACE, default_remap
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# a release build (PyInstaller) keeps data/ next to the exe
+ROOT = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, "data")
 LOGDIR = os.path.join(DATA, "logs")
 EXPORTS = os.path.join(ROOT, "exports")

@@ -33,7 +33,8 @@ from .remap_macro import (BITS, LT_FULL, MACRO_SH, MACRO_WD, REMAP_LEN, RT_FULL,
                           GC_FACE, default_remap, to_gc)
 from .trainer import Trainer, TrainerHistory, show_angle
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# a release build (PyInstaller) keeps data/ next to the exe
+ROOT = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, "data")
 LOGDIR = os.path.join(DATA, "logs")
 EXPORTS = os.path.join(ROOT, "exports")
@@ -2148,10 +2149,10 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
         self.hist_chart.update()
 
     # ---------- reconnect watchdog ----------
-    PROBE = ("import ctypes\n"
+    PROBE = ("import ctypes, os\n"
              "class G(ctypes.Structure):_fields_=[('a',ctypes.c_uint),('b',ctypes.c_ubyte*12)]\n"
              "x=ctypes.windll.xinput1_4\n"
-             "print(','.join(str(i) for i in range(4) if x.XInputGetState(i,ctypes.byref(G()))==0))")
+             "os.write(1, ','.join(str(i) for i in range(4) if x.XInputGetState(i,ctypes.byref(G()))==0).encode())")
 
     def check_reconnect(self):
         """XInput inside a long-running process can miss a re-plugged pad. While disconnected,
@@ -2181,7 +2182,8 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
         if now - self.disc_since >= 2 and now >= self.probe_next:
             self.probe_next = now + 2
             try:
-                self.probe = subprocess.Popen([sys.executable, "-c", self.PROBE], stdout=subprocess.PIPE,
+                self.probe = subprocess.Popen(([sys.executable, "--xinput-probe"] if getattr(sys, "frozen", False)
+                                               else [sys.executable, "-c", self.PROBE]), stdout=subprocess.PIPE,
                                               stderr=subprocess.DEVNULL, creationflags=0x08000000)
             except OSError:
                 self.probe = None

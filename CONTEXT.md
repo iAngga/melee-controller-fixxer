@@ -16,6 +16,7 @@ The owner speaks Indonesian. The UI is in technical English.
   - `Melee Tuner.pyw` runs through `bin/MeleeTuner.exe`, a renamed `pythonw` copy built by `tools/build_exe.py`, so Task Manager shows "Melee Tuner".
   - Only one instance runs at a time. Opening it again brings the existing window forward over the named pipe `MeleeTuner.Activate`.
   - Shortcuts are made by `tools/make_shortcut.ps1`.
+- **Release**: `.github/workflows/release.yml` builds a PyInstaller folder on a `v*` tag and publishes a zip on GitHub Releases with notes from `CHANGELOG.md`. When frozen, `ROOT` is the exe folder, `multiprocessing.freeze_support()` runs first in `Melee Tuner.pyw`, and the reconnect probe runs as `MeleeTuner.exe --xinput-probe`.
 - **Input pipeline**, in order: snapback filter → center deadzone and cardinal snap → reach gain → gate shape → notches → laser assist → remap, light-shield button and macros → hotkey mask.
 
 ## Features (all present)

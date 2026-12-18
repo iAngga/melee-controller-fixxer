@@ -3,7 +3,14 @@ import os
 import sys
 import time
 
-ROOT = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
+if __name__ == "__main__":
+    import multiprocessing
+    multiprocessing.freeze_support()       # release build: engine child processes start here
+    if sys.argv[1:2] == ["--xinput-probe"]:
+        from melee_tuner.gui_qt import Main
+        exec(Main.PROBE)
+        sys.exit(0)
 sys.path.insert(0, ROOT)
 os.makedirs(os.path.join(ROOT, "data", "logs"), exist_ok=True)
 # pythonw tidak punya konsol: arahkan error ke file supaya tidak hilang

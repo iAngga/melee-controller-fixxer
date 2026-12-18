@@ -3,7 +3,8 @@ import os
 import subprocess
 import sys
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# a release build (PyInstaller) keeps data/ next to the exe
+ROOT = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STARTUP = os.path.join(os.environ.get("APPDATA", ""), "Microsoft", "Windows", "Start Menu", "Programs", "Startup")
 LINK = os.path.join(STARTUP, "Melee Tuner.lnk")
 
@@ -22,6 +23,8 @@ def set_enabled(on):
     target = os.path.join(ROOT, "Melee Tuner.pyw")
     ps = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:L);"
           "$s.TargetPath=$env:T;$s.Arguments='\"'+$env:A+'\" --tray';$s.WorkingDirectory=$env:W;$s.Save()")
+    if getattr(sys, "frozen", False):          # release build: start the exe itself
+        pyw, ps = sys.executable, ps.replace("'\"'+$env:A+'\" --tray'", "'--tray'")
     env = dict(os.environ, L=LINK, T=pyw, A=target, W=ROOT)
     subprocess.run(["powershell", "-NoProfile", "-Command", ps], env=env, check=True,
                    creationflags=0x08000000)
