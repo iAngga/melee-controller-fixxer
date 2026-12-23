@@ -251,8 +251,41 @@ def run_elevated_installer(exe_path, args="/quiet /norestart"):
             k32.CloseHandle(sei.hProcess)
 
 
+def find_vigem_product_codes():
+    """Return Windows Installer ProductCode GUIDs registered for ViGEm Bus Driver."""
+    if sys.platform != "win32":
+        return []
+    import winreg
+    codes = []
+    roots = (
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+        r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+    )
+    for root in roots:
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, root) as k:
+                i = 0
+                while True:
+                    try:
+                        sub = winreg.EnumKey(k, i)
+                        i += 1
+                    except OSError:
+                        break
+                    try:
+                        with winreg.OpenKey(k, sub) as sk:
+                            name, _ = winreg.QueryValueEx(sk, "DisplayName")
+                            if isinstance(name, str) and "vigem" in name.lower():
+                                if sub.startswith("{") and sub.endswith("}") and sub not in codes:
+                                    codes.append(sub)
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return codes
+
+
 def install_vigem(root_dir, cache_dir, progress_cb=None, force=False):
-    """End-to-end 1-click ViGEmBus install or repair. Returns (ok, message)."""
+    """End-to-end 1-click silent ViGEmBus install or clean reinstall. Returns (ok, message)."""
     if not force and vigem_installed():
         return True, "Virtual controller driver is already installed and responding"
 
@@ -268,27 +301,35 @@ def install_vigem(root_dir, cache_dir, progress_cb=None, force=False):
     except ValueError as e:
         return False, str(e)
 
+    # Advanced Installer exe uses /exenoui /qn /norestart for silent install.
+    # If an existing broken MSI registration is present, uninstall it cleanly in the same single UAC batch first
+    # so repair mode never fails on missing C:\ProgramData\Nefarius Software Solutions\...\nefconw.exe.
+    codes = find_vigem_product_codes()
     if progress_cb:
-        progress_cb(100, "Approve Windows permission prompt to install or repair ViGEmBus")
+        progress_cb(100, "Approve Windows permission prompt for silent ViGEmBus install")
     try:
-        rc = run_elevated_installer(exe, "/quiet /norestart")
+        if codes:
+            os.makedirs(cache_dir, exist_ok=True)
+            batch = os.path.join(cache_dir, "install_vigem.cmd")
+            lines = ["@echo off"]
+            for code in codes:
+                lines.append(f'msiexec.exe /x "{code}" /qn /norestart')
+            lines.append(f'"{exe}" /exenoui /qn /norestart')
+            with open(batch, "w", encoding="utf-8") as bf:
+                bf.write("\r\n".join(lines) + "\r\n")
+            rc = run_elevated_installer("cmd.exe", f'/c "{batch}"')
+        else:
+            rc = run_elevated_installer(exe, "/exenoui /qn /norestart")
         if rc == -1223:
             return False, "Installation canceled at the Windows permission prompt"
-        if not vigem_installed():
-            # Silent mode can skip repair if an older v1.17 entry exists; open interactive wizard so repair/upgrade succeeds
-            if progress_cb:
-                progress_cb(100, "Opening ViGEmBus setup wizard to complete repair")
-            rc = run_elevated_installer(exe, "")
-            if rc == -1223:
-                return False, "Installation canceled at the Windows permission prompt"
     except OSError as e:
         return False, str(e)
 
-    for _ in range(12):
+    for _ in range(15):
         if vigem_installed():
             return True, "ViGEmBus v1.22.0 driver installed and responding"
         time.sleep(0.3)
 
     if rc in (3010, 1641):  # ERROR_SUCCESS_REBOOT_REQUIRED
         return False, "Driver installed, but Windows requires a restart before the virtual controller can start"
-    return False, "Installer finished, but the ViGEmBus virtual bus is still not responding. Restart Windows or run Repair in ViGEmBus setup."
+    return False, f"Silent installer finished (code {rc}), but the ViGEmBus virtual bus is not responding yet. Try restarting Windows."

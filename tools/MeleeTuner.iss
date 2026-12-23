@@ -61,7 +61,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 #ifexist "..\dist_deps\ViGEmBus_1.22.0_x64_x86_arm64.exe"
-Filename: "{tmp}\{#ViGEmExe}"; Parameters: "/quiet /norestart"; StatusMsg: "Installing virtual controller driver (ViGEmBus)..."; Flags: waituntilterminated runhidden; Check: NeedsViGEmBus
+Filename: "{tmp}\{#ViGEmExe}"; Parameters: "/exenoui /qn /norestart"; StatusMsg: "Installing virtual controller driver (ViGEmBus)..."; Flags: waituntilterminated runhidden; Check: NeedsViGEmBus
 #endif
 Filename: "{app}\{#AppExeName}"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
