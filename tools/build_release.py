@@ -74,6 +74,13 @@ def build_portable():
     with open(portable_flag, "w", encoding="utf-8") as f:
         f.write("Keep settings, profiles, and logs in this folder.\n")
 
+    # Bundle verified ViGEmBus installer inside drivers/ so portable zip works 100% offline too
+    print(f"[2.5/3] Bundling verified ViGEmBus v{driver.VIGEM_VERSION} into portable zip...")
+    vigem_src = driver.download_vigem(DIST_DEPS)
+    drv_dir = os.path.join(APP_DIR, "drivers")
+    os.makedirs(drv_dir, exist_ok=True)
+    shutil.copy2(vigem_src, os.path.join(drv_dir, driver.VIGEM_FILENAME))
+
     print(f"[3/3] Creating {os.path.basename(PORTABLE_ZIP)}...")
     if os.path.exists(PORTABLE_ZIP):
         os.remove(PORTABLE_ZIP)
@@ -84,8 +91,9 @@ def build_portable():
                 arc = os.path.relpath(full, APP_DIR)
                 zf.write(full, arc)
 
-    # Remove portable.flag from APP_DIR after zipping so Inno Setup doesn't package it into Program Files!
+    # Remove portable-only files from APP_DIR so Inno Setup does not duplicate them in Program Files
     os.remove(portable_flag)
+    shutil.rmtree(drv_dir, ignore_errors=True)
 
     raw_mb = dir_size_mb(APP_DIR)
     zip_mb = os.path.getsize(PORTABLE_ZIP) / (1024 * 1024)
@@ -105,8 +113,7 @@ def build_installer(version="0.2.0"):
 
     iscc = find_iscc()
     if not iscc:
-        print("Inno Setup (ISCC.exe) not found locally. Install Inno Setup 6 or build via GitHub Actions release.yml.")
-        return False
+        raise SystemExit("Inno Setup (ISCC.exe) not found. Install Inno Setup 6 first.")
 
     print(f"[Installer 2/2] Compiling MeleeTuner-Setup.exe (v{version}) with {iscc}...")
     subprocess.check_call([iscc, f"/DAppVersion={version}", ISS], cwd=ROOT)

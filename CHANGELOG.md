@@ -21,6 +21,8 @@
 - Stick health day rollover no longer carries yesterday's reach peak into a new day, and profile switches/hotkeys properly reset the snapback leak advisor window.
 - Tournament mode strictly blocks re-enabling banned features in Pro mode; backup restore reloads sessions, replay stats, health, hotkeys, and lock state.
 - Slippi auto-profile connect-code discovery now runs off the GUI thread.
+- Live `vigem_connect` probe now detects broken/outdated pre-1.22 ViGEmBus installs (missing PnP bus device) and performs clean silent MSI uninstall + reinstall via `/exenoui /qn`.
+- Setup checklist now flags Dolphin Port 1 configs stuck at default `Radius 100` or non-zero `Dead Zone` as needing tuning, and warns if Dolphin is still open when applying.
 
 ## v0.1.1 - 2026-12-18
 

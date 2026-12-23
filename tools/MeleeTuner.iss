@@ -15,8 +15,8 @@ AppId={{7D654E2A-4B28-4C32-B4B9-2C8E91F0C94A}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher=Melee Tuner
-AppPublisherURL=https://github.com/gyrothirteenlabs/melee-controller-fixxer
-AppSupportURL=https://github.com/gyrothirteenlabs/melee-controller-fixxer/issues
+AppPublisherURL=https://github.com/iAngga/melee-controller-fixxer
+AppSupportURL=https://github.com/iAngga/melee-controller-fixxer/issues
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
@@ -34,6 +34,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 AppMutex=MeleeControllerTuner.SingleInstance
 CloseApplications=yes
 RestartApplications=no
+UsedUserAreasWarning=no
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
