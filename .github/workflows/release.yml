@@ -50,8 +50,12 @@ jobs:
       - name: Smoke-test frozen executable
         shell: pwsh
         run: |
-          & ".\dist\MeleeTuner\MeleeTuner.exe" --xinput-probe
-          if ($LASTEXITCODE -ne 0) { throw "Frozen MeleeTuner.exe probe failed with exit code $LASTEXITCODE" }
+          $p = Start-Process -FilePath (Resolve-Path ".\dist\MeleeTuner\MeleeTuner.exe") -ArgumentList "--xinput-probe" -Wait -PassThru
+          if ($p.ExitCode -ne 0) {
+            Get-Content "dist\MeleeTuner\data\logs\crash.log" -ErrorAction SilentlyContinue
+            throw "Frozen MeleeTuner.exe probe failed with exit code $($p.ExitCode)"
+          }
+          Write-Output "Frozen MeleeTuner.exe probe OK (exit 0)"
 
       - name: Generate SHA256SUMS.txt
         shell: pwsh
