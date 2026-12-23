@@ -1,7 +1,7 @@
-"""First-run setup wizard: connect → center → spin → snapback → style → Dolphin → done.
+"""First-run setup wizard: connect & driver -> center -> spin -> snapback -> style -> Dolphin -> done.
 
-Each measuring step reads the live engine state from the main window; nothing is applied
-until the final step, and one Ctrl+Z restores the previous settings.
+Each measuring step reads live state from the main window (works even in Live Preview mode before
+ViGEmBus is installed). Nothing is applied until Finish, and Ctrl+Z undoes the whole batch.
 """
 import math
 import os
@@ -11,10 +11,11 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel,
                                QPushButton, QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
 
-from . import dolphin, snaptune
+from . import dolphin, driver, icons, snaptune, theme as T
 from .calibration import analyze_center, analyze_spin
 from .characters import JUMPSQUAT, starter_overrides
 from .engine import HIST, SI
+from .widgets import PolarView
 
 STEPS = ["Connect", "Center", "Spin", "Snapback", "Style", "Dolphin", "Done"]
 
@@ -22,30 +23,32 @@ STEPS = ["Connect", "Center", "Spin", "Snapback", "Style", "Dolphin", "Done"]
 class SetupWizard(QDialog):
     def __init__(self, main):
         super().__init__(main)
-        from .gui_qt import ACCENT, BG, CARD, DIM, LINE, OK, OUT, PANEL, WARN, PolarView, shine_pixmap
-        self.c = dict(ACCENT=ACCENT, BG=BG, CARD=CARD, DIM=DIM, LINE=LINE, OK=OK, OUT=OUT, WARN=WARN)
         self.m = main
         self.setWindowTitle("Melee Tuner · Setup")
-        self.setMinimumSize(600, 420)
-        self.resize(760, 600)
-        self.setStyleSheet(f"QDialog{{background:{PANEL};}}")
+        self.setMinimumSize(620, 460)
+        self.resize(760, 620)
+        self.setStyleSheet(f"QDialog{{background:{T.BG};}}")
         self.result = {}
         self.sampling = None
         self.tune = None
 
         v = QVBoxLayout(self)
-        v.setContentsMargins(22, 18, 22, 18)
+        v.setContentsMargins(24, 20, 24, 20)
         v.setSpacing(12)
+
         head = QHBoxLayout()
+        head.setSpacing(10)
         logo = QLabel()
-        logo.setPixmap(shine_pixmap(36))
+        logo.setPixmap(icons.shine_pixmap(28))
         head.addWidget(logo)
-        t = QLabel("Setup")
+        t = QLabel("Guided setup")
         t.setObjectName("h1")
         head.addWidget(t)
         head.addStretch()
         v.addLayout(head)
+
         self.dots = QHBoxLayout()
+        self.dots.setSpacing(6)
         self.dot_lbls = []
         for name in STEPS:
             l = QLabel(name)
@@ -60,14 +63,15 @@ class SetupWizard(QDialog):
         self.pages = [self.p_connect(), self.p_center(), self.p_spin(), self.p_snap(),
                       self.p_style(), self.p_dolphin(), self.p_done()]
         for p in self.pages:
-            sa = QScrollArea()               # small windows scroll instead of clipping
+            sa = QScrollArea()
             sa.setWidgetResizable(True)
             sa.setFrameShape(QFrame.NoFrame)
             sa.setWidget(p)
             self.stack.addWidget(sa)
 
         nav = QHBoxLayout()
-        self.btn_skip = self.mkbtn("Skip setup", self.reject)
+        nav.setSpacing(8)
+        self.btn_skip = self.mkbtn("Skip for now", self.reject)
         nav.addWidget(self.btn_skip)
         nav.addStretch()
         self.btn_back = self.mkbtn("Back", lambda: self.go(-1))
@@ -92,21 +96,21 @@ class SetupWizard(QDialog):
     def page(self, title, text):
         w = QWidget()
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(4, 8, 4, 8)
-        lay.setSpacing(10)
+        lay.setContentsMargins(4, 12, 4, 8)
+        lay.setSpacing(12)
         h = QLabel(title)
-        h.setStyleSheet("font-size:18pt; font-weight:800; color:white;")
+        h.setObjectName("h1")
         lay.addWidget(h)
         d = QLabel(text)
+        d.setObjectName("dim")
         d.setWordWrap(True)
-        d.setStyleSheet(f"color:{self.c['DIM']}; font-size:11pt;")
         lay.addWidget(d)
         return w, lay
 
     def big(self, text=""):
         l = QLabel(text)
         l.setWordWrap(True)
-        l.setStyleSheet("font-size:12pt;")
+        l.setStyleSheet(f"font-size:10.5pt; color:{T.FG};")
         return l
 
     def S(self, k):
@@ -116,20 +120,21 @@ class SetupWizard(QDialog):
         self.step = i
         self.stack.setCurrentIndex(i)
         for j, l in enumerate(self.dot_lbls):
-            col = self.c["ACCENT"] if j == i else (self.c["OK"] if j < i else self.c["DIM"])
-            l.setStyleSheet(f"color:{col}; font-weight:{'800' if j == i else '600'};"
-                            f"border-bottom: 3px solid {col if j <= i else self.c['LINE']}; padding:4px;")
+            col = T.ACCENT if j == i else (T.OK if j < i else T.DIM)
+            line = col if j <= i else T.LINE
+            l.setStyleSheet(f"color:{col}; font-weight:{'600' if j == i else '400'}; font-size:9pt;"
+                            f"border-bottom: 2px solid {line}; padding:6px 2px;")
         self.btn_back.setVisible(0 < i < len(STEPS) - 1)
-        self.btn_next.setText("Finish" if i == len(STEPS) - 1 else "Next")
+        self.btn_next.setText("Finish and apply" if i == len(STEPS) - 1 else "Next")
         self.btn_skip.setVisible(i < len(STEPS) - 1)
         if i == len(STEPS) - 1:
-            names = {"center_dz": "Center deadzone", "reach": "Full-reach radius", "window_ms": "Snapback window",
-                     "intent": "Intent threshold", "fast_ms": "Fast-release threshold"}
-            lines = [f"• {names.get(k, k)}: {v:g}" for k, v in self.result.items()] or ["• Recommended defaults"]
+            names = {"center_dz": "Center deadzone", "reach": "Full-reach radius", "window_ms": "Snapback window (ms)",
+                     "intent": "Intent threshold", "fast_ms": "Fast-release threshold (ms)"}
+            lines = [f"· {names.get(k, k)}: {v:g}" for k, v in self.result.items()] or ["· Keep current / recommended defaults"]
             ch = self.char_cb.currentText()
-            lines.append(f"• Mode: {'Advanced' if self.mode_grp.checkedId() == 1 else 'Beginner'}")
+            lines.append(f"· Interface mode: {'Pro' if self.mode_grp.checkedId() == 1 else 'Simple'}")
             if ch != "(none)":
-                lines.append(f"• Character profile: {ch}")
+                lines.append(f"· Character profile: {ch}")
             self.done_lbl.setText("\n".join(lines))
 
     def go(self, d):
@@ -142,59 +147,70 @@ class SetupWizard(QDialog):
 
     # ---------- pages ----------
     def p_connect(self):
-        w, lay = self.page("Welcome", "This takes about two minutes. We'll check your controller, measure the stick, "
-                                      "fix snapback, and set up Slippi Dolphin. You can redo it any time from the "
-                                      "header.")
+        w, lay = self.page(
+            "Driver and controller",
+            "Takes about two minutes. We check your virtual driver, measure resting center and reach, "
+            "dial in snapback protection, and point Slippi Dolphin to the virtual pad."
+        )
+        self.drv_lbl = self.big()
+        lay.addWidget(self.drv_lbl)
+        self.drv_btn = self.mkbtn("Install virtual controller driver (ViGEmBus)", self.m.start_vigem_install, "primary")
+        lay.addWidget(self.drv_btn)
         self.conn_lbl = self.big()
         lay.addWidget(self.conn_lbl)
-        lay.addWidget(self.big("Tip: a USB cable plugged straight into the motherboard gives the lowest, steadiest "
-                               "latency."))
+        tip = QLabel("Tip: a wired USB cable plugged straight into the motherboard gives the steadiest polling rate.")
+        tip.setObjectName("dim")
+        tip.setWordWrap(True)
+        lay.addWidget(tip)
         lay.addStretch()
         return w
 
     def p_center(self):
-        w, lay = self.page("Center", "Let go of the main stick completely, then press Measure. Keep hands off for "
-                                     "2 seconds.")
-        lay.addWidget(self.mkbtn("Measure", lambda: self.sample("center", 2.0), "primary"))
+        w, lay = self.page("Stick center", "Let go of the main stick completely, then click Measure and keep hands off for 2 seconds")
+        lay.addWidget(self.mkbtn("Measure center (2 s)", lambda: self.sample("center", 2.0), "primary"))
         self.center_lbl = self.big()
         lay.addWidget(self.center_lbl)
         lay.addStretch()
         return w
 
     def p_spin(self):
-        w, lay = self.page("Spin", "Press Measure, then roll the main stick slowly along the outer edge for "
-                                   "6 seconds, at least three full laps.")
-        lay.addWidget(self.mkbtn("Measure", lambda: self.sample("spin", 6.0), "primary"))
+        w, lay = self.page("Outer reach", "Click Measure, then roll the main stick slowly around the outer rim for 6 seconds (at least 3 full laps)")
+        lay.addWidget(self.mkbtn("Measure reach (6 s)", lambda: self.sample("spin", 6.0), "primary"))
         lay.addWidget(self.polar, 1)
         self.spin_lbl = self.big()
         lay.addWidget(self.spin_lbl)
         return w
 
     def p_snap(self):
-        w, lay = self.page("Snapback", "Press Start, then 10 times: push the main stick all the way in any "
-                                       "direction and let go so it snaps back by itself. Pause half a second "
-                                       "between flicks. Optional: skip to keep the Normal preset.")
-        lay.addWidget(self.mkbtn("Start", self.snap_start, "primary"))
+        w, lay = self.page(
+            "Snapback measurement",
+            "Click Start, then 10 times: push the main stick fully in any direction and let it snap back on its own. "
+            "Pause half a second between flicks, or skip to keep your current preset."
+        )
+        lay.addWidget(self.mkbtn("Start 10-flick test", self.snap_start, "primary"))
         self.snap_lbl = self.big()
         lay.addWidget(self.snap_lbl)
         lay.addStretch()
         return w
 
     def p_style(self):
-        w, lay = self.page("Your style", "Pick how much control you want. You can switch any time in the header.")
+        w, lay = self.page("Interface mode and main character", "You can switch between Simple and Pro any time in the top bar")
         self.mode_grp = QButtonGroup(self)
         row = QHBoxLayout()
-        for i, (t, d) in enumerate((("Beginner", "One-click presets.\nRecommended."),
-                                    ("Advanced", "Every slider,\nmacros and details."))):
+        row.setSpacing(10)
+        for i, (t, d) in enumerate((("Simple", "Goal-oriented presets and visual notch editor"),
+                                    ("Pro", "Every 1/80 Melee unit slider, angles, and macros"))):
             b = QPushButton(f"{t}\n{d}")
             b.setObjectName("seg")
             b.setCheckable(True)
-            b.setMinimumHeight(70)
+            b.setMinimumHeight(72)
             self.mode_grp.addButton(b, i)
             row.addWidget(b)
         self.mode_grp.button(1 if self.m.cfg.get("mode") == "advanced" else 0).setChecked(True)
         lay.addLayout(row)
-        lay.addWidget(self.big("Main character (sets jumpsquat and suggested notches):"))
+        lbl = QLabel("Main character (configures jumpsquat frames and starter notches)")
+        lbl.setObjectName("dim")
+        lay.addWidget(lbl)
         self.char_cb = QComboBox()
         self.char_cb.addItems(["(none)"] + sorted(JUMPSQUAT))
         if self.m.active_char in JUMPSQUAT:
@@ -204,18 +220,19 @@ class SetupWizard(QDialog):
         return w
 
     def p_dolphin(self):
-        w, lay = self.page("Slippi Dolphin", "Close Slippi Dolphin, then press Apply. Dolphin will use the "
-                                             "virtual pad with the ideal radius and no double deadzone. Your old "
-                                             "config is backed up.")
-        lay.addWidget(self.mkbtn("Apply to Dolphin", self.apply_dolphin, "primary"))
+        w, lay = self.page(
+            "Slippi Dolphin",
+            "Close Slippi Dolphin first, then click Apply. This sets Port 1 to the virtual controller with radius 63 "
+            "and dead zone 0 so Melee units match 1:1. Your previous config is backed up automatically."
+        )
+        lay.addWidget(self.mkbtn("Apply to Slippi Dolphin", self.apply_dolphin, "primary"))
         self.dol_lbl = self.big()
         lay.addWidget(self.dol_lbl)
         lay.addStretch()
         return w
 
     def p_done(self):
-        w, lay = self.page("All set", "Press Finish to apply. Play a few games, then check Home: if snapbacks "
-                                      "still leak, rerun the snapback step or pick Strong in Tuning.")
+        w, lay = self.page("Summary", "Click Finish and apply to save these measurements. Ctrl+Z reverts everything in one step.")
         self.done_lbl = self.big()
         lay.addWidget(self.done_lbl)
         lay.addStretch()
@@ -225,21 +242,34 @@ class SetupWizard(QDialog):
     def sample(self, kind, secs):
         self.sampling = {"kind": kind, "end": time.time() + secs, "pts": []}
         self.polar.live, self.polar.data = [], None
-        (self.center_lbl if kind == "center" else self.spin_lbl).setText("Measuring…")
+        (self.center_lbl if kind == "center" else self.spin_lbl).setText(
+            "Measuring — hands off the stick…" if kind == "center" else "Measuring — roll slowly around the rim…"
+        )
 
     def snap_start(self):
         self.tune = {"m": [], "armed": False, "due": None}
-        self.snap_lbl.setText("Flick and release… 0/10")
+        self.snap_lbl.setText("Flick and release… 0 / 10")
 
     def tick(self):
         s = self.m.state
         if self.step == 0:
-            conn = s[SI["running"]] and s[SI["connected"]]
+            vigem = bool(s[SI["vigem_ok"]]) or driver.vigem_installed()
+            self.drv_btn.setVisible(not vigem)
+            if vigem:
+                self.drv_lbl.setText(f"<span style='color:{T.OK}; font-weight:600'>Virtual driver (ViGEmBus) ready</span>")
+            else:
+                self.drv_lbl.setText(
+                    f"<span style='color:{T.GOLD}; font-weight:600'>Virtual driver (ViGEmBus) not installed yet</span><br>"
+                    f"<span style='color:{T.FG_SEC}'>You can install it in one click below, or keep going to calibrate in Live Preview mode.</span>"
+                )
+            conn = bool(s[SI["running"]] and s[SI["connected"]])
+            vslot = int(s[SI["vslot"]])
+            vtxt = f"virtual XInput/{vslot}" if vslot >= 0 else "Live Preview (virtual pad pending driver)"
             self.conn_lbl.setText(
-                f"<span style='color:{self.c['OK'] if conn else self.c['WARN']}; font-weight:800'>"
-                f"{'● Controller connected' if conn else '● No controller found: plug it in'}</span><br>"
-                f"<span style='color:{self.c['DIM']}'>Physical XInput/{int(s[SI['slot']])} → virtual "
-                f"XInput/{int(s[SI['vslot']])}</span>")
+                f"<span style='color:{T.OK if conn else T.WARN}; font-weight:600'>"
+                f"{'Physical controller connected' if conn else 'No controller detected — plug in your XInput pad'}</span><br>"
+                f"<span style='color:{T.DIM}'>XInput/{int(s[SI['slot']])} → {vtxt}</span>"
+            )
         if self.sampling:
             sp = self.sampling
             xy = (s[SI["rlx"]], s[SI["rly"]])
@@ -252,19 +282,18 @@ class SetupWizard(QDialog):
                 if sp["kind"] == "center":
                     r = analyze_center(sp["pts"])
                     self.result["center_dz"] = r["center_dz"]
-                    self.center_lbl.setText(f"✔ Drift {r['drift']:.3f}, noise {r['noise']:.3f} → center deadzone "
-                                            f"{r['center_dz']:.2f}")
+                    self.center_lbl.setText(
+                        f"Resting drift {r['drift']:.3f} · noise {r['noise']:.3f} → center deadzone {r['center_dz']:.2f}"
+                    )
                 else:
                     r = analyze_spin(sp["pts"])
                     self.polar.data = r["per_angle"]
                     self.polar.update()
                     if r["reach"] is None:
-                        self.spin_lbl.setText(f"Only {r['coverage'] * 100:.0f}% of directions covered. Measure again "
-                                              f"and do more laps.")
+                        self.spin_lbl.setText(f"Only {r['coverage'] * 100:.0f}% of directions covered — click Measure and roll a few more laps")
                     else:
                         self.result["reach"] = r["reach"]
-                        self.spin_lbl.setText(f"✔ Weakest direction {r['weakest']:.2f} → full-reach radius "
-                                              f"{r['reach']:.2f}")
+                        self.spin_lbl.setText(f"Weakest direction {r['weakest']:.2f} → full-reach radius {r['reach']:.2f}")
         if self.tune:
             self.snap_tick()
 
@@ -291,73 +320,82 @@ class SetupWizard(QDialog):
         if best:
             t["m"].append(best)
         k = len(t["m"])
-        self.snap_lbl.setText(f"Flick and release… {k}/10")
+        self.snap_lbl.setText(f"Flick and release… {k} / 10")
         if k >= 10:
             self.tune = None
             sug = snaptune.suggest(t["m"])
             if sug:
                 self.result.update({k2: sug[k2] for k2 in ("fast_ms", "window_ms", "intent")})
-                self.snap_lbl.setText(f"✔ Worst rebound {sug['worst_peak']:.2f} lasting {sug['worst_rebound_ms']} ms "
-                                      f"→ window {sug['window_ms']} ms, intent {sug['intent']}, fast-release "
-                                      f"{sug['fast_ms']} ms")
+                self.snap_lbl.setText(
+                    f"Peak rebound {sug['worst_peak']:.2f} lasting {sug['worst_rebound_ms']} ms → "
+                    f"window {sug['window_ms']} ms, intent {sug['intent']}, fast-release {sug['fast_ms']} ms"
+                )
             else:
-                self.snap_lbl.setText("Not enough clean flicks. Press Start to try again.")
+                self.snap_lbl.setText("Not enough clean flicks — click Start to try again")
 
     def apply_dolphin(self):
-        cfgs = dolphin.found_configs()
+        cfgs = dolphin.found_configs(self.m.cfg.get("custom_dolphin_dir"))
         if not cfgs:
-            self.dol_lbl.setText("Dolphin config not found. Open Slippi Launcher once, then retry.")
+            self.dol_lbl.setText("Slippi Dolphin config not found. Open Slippi Launcher once or select a custom folder in Profiles → Remap & Dolphin.")
             return
         if dolphin.dolphin_running():
-            self.dol_lbl.setText("Slippi Dolphin is still open. Close it and press Apply again.")
+            self.dol_lbl.setText("Slippi Dolphin is currently running. Close it and click Apply again.")
             return
         vs = int(self.m.state[SI["vslot"]])
+        if vs < 0:
+            self.dol_lbl.setText("Virtual controller is not active yet. Install ViGEmBus in Step 1 first, then apply to Dolphin.")
+            return
         bk = dolphin.apply(cfgs[0][1], 1, dolphin.ideal_values(vs), os.path.join(self.m_data(), "backups"))
-        self.dol_lbl.setText(f"✔ Port 1 → virtual XInput/{vs}, radius {dolphin.IDEAL_RADIUS}, dead zone 0. "
-                             f"Backup: {os.path.basename(bk) if bk else '-'}")
-        self.m.add_log("change", f"Wizard: Dolphin config applied (XInput/{vs})")
+        self.dol_lbl.setText(
+            f"Port 1 synced to XInput/{vs} (radius {dolphin.IDEAL_RADIUS}, dead zone 0). "
+            f"Backup saved: {os.path.basename(bk) if bk else '-'}"
+        )
+        self.m.add_log("change", f"Setup wizard: Dolphin Port 1 synced to XInput/{vs}")
 
     def m_data(self):
         from .gui_qt import DATA
         return DATA
 
-    def showEvent(self, e):
-        super().showEvent(e)
-
     # ---------- finish ----------
     def finish(self):
+        self.timer.stop()
         m = self.m
+        if not m.guard_unlocked("apply setup wizard measurements"):
+            self.reject()
+            return
         m.push_undo()
+        # Preserve previous character profile BEFORE applying new character overrides
+        ch = self.char_cb.currentText()
+        if ch != "(none)" and m.active_char and m.active_char != ch:
+            m.chars.save(m.active_char, m.settings_dict(), list(m.remap))
         for k, v in self.result.items():
             m.set(k, v)
         if "window_ms" in self.result:
             m.set("filter_on", 1)
-        elif not self.result.get("fast_ms"):
-            m.set_snap_level("Normal")
         mode = "advanced" if self.mode_grp.checkedId() == 1 else "beginner"
         m.set_mode(mode)
-        ch = self.char_cb.currentText()
         if ch != "(none)":
             for k, v in starter_overrides(ch).items():
                 m.set(k, v)
             m.chars.save(ch, m.settings_dict(), list(m.remap))
-            m.activate_char(ch)
+            m.active_char = ch
+            m.cfg["active_char"] = ch
+            m.refresh_chars()
         m.sync_ui()
         m.cfg["wizard_done"] = True
         m.save_appcfg()
         m.save_profile()
-        m.add_log("ok", "Setup complete: " + (", ".join(f"{k}={v:g}" for k, v in self.result.items()) or "defaults"))
+        m.add_log("ok", "Setup complete: " + (", ".join(f"{k}={v:g}" for k, v in self.result.items()) or "defaults kept"))
         self.accept()
 
     def closeEvent(self, e):
+        self.timer.stop()
         self.m.cfg["wizard_done"] = True
         self.m.save_appcfg()
         super().closeEvent(e)
 
     def reject(self):
+        self.timer.stop()
         self.m.cfg["wizard_done"] = True
         self.m.save_appcfg()
         super().reject()
-
-    def done_text(self):
-        return ""

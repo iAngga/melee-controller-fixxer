@@ -1,7 +1,7 @@
-"""Melee Controller Tuner - Qt (PySide6) GUI.
+"""Melee Tuner — PySide6 Hardware Instrument GUI.
 
-The input engine runs in its own process (engine.py); this window only shows state and
-edits shared settings, so the GUI framework never sits in the input path.
+The input engine runs in its own high-priority process (engine.py); this window displays live
+telemetry and edits shared settings so UI painting never sits in the input path.
 """
 import json
 import math
@@ -9,31 +9,43 @@ import multiprocessing as mp
 import os
 import queue
 import subprocess
-from struct import error as struct_error
 import sys
+import threading
 import time
+import webbrowser
+from struct import error as struct_error
 
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer, QPointF, QRectF, Signal, QSize
-from PySide6.QtGui import (QAction, QColor, QFont, QIcon, QKeySequence, QPainter, QPainterPath,
-                           QPen, QPixmap, QPolygonF, QShortcut, QBrush, QTransform)
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QFrame, QGridLayout,
-                               QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMenu,
-                               QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSlider,
-                               QSplitter, QSystemTrayIcon, QTabWidget, QVBoxLayout, QWidget,
-                               QInputDialog, QMessageBox, QFileDialog, QTableWidget, QTableWidgetItem,
-                               QHeaderView, QAbstractItemView, QStackedWidget, QTabBar)
+from PySide6.QtCore import QPointF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QKeySequence, QShortcut
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QComboBox, QFileDialog,
+                               QFrame, QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
+                               QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
+                               QProgressBar, QPushButton, QRadioButton, QScrollArea, QSizePolicy,
+                               QSlider, QStackedWidget, QSystemTrayIcon, QTabWidget, QTableWidget,
+                               QTableWidgetItem, QVBoxLayout, QWidget)
 
-from . import autostart, dolphin, legality, share, slp, snaptune
-from .obs_server import InputDisplayServer, PORT as OBS_PORT
+from . import audio, autostart, controllers, dolphin, driver, icons, legality, share, slp, snaptune, theme as T
 from .calibration import analyze_center, analyze_spin
 from .characters import JUMPSQUAT, CharacterStore, ComboWatcher, starter_overrides
 from .engine import BAT_TYPES, HIST, SETTINGS, SI, SKEYS, engine_main
 from .gate import GATE_NAMES, NOTCH_PRESETS, gate_radius, notches_from
-from .remap_macro import (BITS, LT_FULL, MACRO_SH, MACRO_WD, REMAP_LEN, RT_FULL,
-                          GC_FACE, default_remap, to_gc)
-from .trainer import Trainer, TrainerHistory, show_angle
+from .obs_server import InputDisplayServer, PORT as OBS_PORT
+from .remap_macro import (BITS, GC_FACE, LT_FULL, MACRO_SH, MACRO_WD, REMAP_LEN, RT_FULL,
+                          default_remap, to_gc)
+from .trainer import DEFAULT_TARGETS, DRILL_ORDER, Trainer, TrainerHistory, show_angle
+from .widgets import (BTN, ElidedLabel, GraphView, HistoryChart, PadView, PolarView, ValueSlider,
+                      WheelGuard, WrapCheck, button, card, fmt, keycap, label, reflow, step_of)
 
-# a release build (PyInstaller) keeps data/ next to the exe
+# Re-export theme & icon symbols for mixins, tools/build_exe.py, and tools/release_icon.py
+BG, PANEL, CARD, LINE = T.BG, T.PANEL, T.CARD, T.LINE
+FG, DIM, ACCENT = T.FG, T.DIM, T.ACCENT
+DZ_MELEE = T.DZ_MELEE
+RAW, OUT, WARN, OK, GOLD = T.RAW, T.OUT, T.WARN, T.OK, T.GOLD
+QSS = T.QSS
+shine_pixmap = icons.shine_pixmap
+app_icon = icons.app_icon
+
+# A release build (PyInstaller) keeps data/ next to the exe
 ROOT = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, "data")
 LOGDIR = os.path.join(DATA, "logs")
@@ -44,603 +56,41 @@ LOGFILE = os.path.join(LOGDIR, "tuner.log")
 for _d in (DATA, LOGDIR, EXPORTS):
     os.makedirs(_d, exist_ok=True)
 
-BG, PANEL, CARD, LINE = "#0f1117", "#161922", "#1e2230", "#2a3042"
-FG, DIM, ACCENT = "#e8eaf0", "#8a90a2", "#7c6cff"
-DZ_MELEE = 0.2875
-RAW, OUT, WARN, OK, GOLD = "#ff8a3d", "#36d6e7", "#ff5a60", "#46c37b", "#e2b93b"
-
-BTN = {"A": 0x1000, "B": 0x2000, "X": 0x4000, "Y": 0x8000, "START": 0x0010,
-       "LB": 0x0100, "RB": 0x0200, "UP": 0x0001, "DOWN": 0x0002, "LEFT": 0x0004, "RIGHT": 0x0008}
-
-GROUPS = [("Snapback filter", ["filter_on", "window_ms", "intent", "fast_ms", "cfilter_on"]),
-          ("Stick shaping", ["center_dz", "snap_deg", "csnap_deg", "reach"]),
-          ("Gate", ["gate_mode", "oct_diag"]),
-          ("Notches", ["notch_on", "_presets", "notch_snap", "notch_diag", "notch_wd", "wd_y",
-                       "notch_md", "md_x", "notch_sd", "sd_y", "notch_ff", "ff_ang", "notch_ffs", "ffs_x", "notch_cust", "notch_ang"]),
-          ("Triggers & rumble", ["trig_full", "trig_dead", "rumble"]),
-          ("Laser assist (Falco / Fox)", ["laser_on", "laser_side"]),
-          ("Controller hotkeys", ["hotkeys", "_hotkey_help"]),
-          ("Macros (banned in tournament / ranked)", ["macro_on", "jumpsquat"])]
+GROUPS = [
+    ("Snapback filter", ["filter_on", "window_ms", "intent", "fast_ms", "cfilter_on"]),
+    ("Stick shaping", ["center_dz", "snap_deg", "csnap_deg", "reach"]),
+    ("Gate", ["gate_mode", "oct_diag"]),
+    ("Notches", ["notch_on", "_presets", "notch_snap", "notch_diag", "notch_wd", "wd_y",
+                 "notch_md", "md_x", "notch_sd", "sd_y", "notch_ff", "ff_ang", "notch_ffs", "ffs_x", "notch_cust", "notch_ang"]),
+    ("Triggers & rumble", ["trig_full", "trig_dead", "rumble"]),
+    ("Laser assist (Falco / Fox · casual only)", ["laser_on", "laser_side"]),
+    ("Controller hotkeys", ["hotkeys", "_hotkey_help"]),
+    ("Macros (banned in tournament & ranked)", ["macro_on", "jumpsquat"]),
+]
 PRESET_CYCLE = list(NOTCH_PRESETS) + ["Off"]
 
-QSS = f"""
-* {{ font-family: 'Segoe UI'; font-size: 10pt; color: {FG}; }}
-QMainWindow, QWidget#root {{ background: {BG}; }}
-QWidget#panel, QScrollArea, QScrollArea > QWidget > QWidget {{ background: {PANEL}; }}
-QFrame#card {{ background: {CARD}; border: 1px solid {LINE}; border-radius: 10px; }}
-QFrame#card QLabel, QFrame#card QCheckBox, QFrame#card QRadioButton {{ background: transparent; }}
-QLabel#h1 {{ font-size: 15pt; font-weight: 700; color: white; }}
-QLabel#h2 {{ font-size: 9pt; font-weight: 700; color: {ACCENT}; letter-spacing: 1px; }}
-QLabel#dim {{ color: {DIM}; font-size: 9pt; }}
-QLabel#val {{ background: {BG}; color: {OUT}; font-family: Consolas; font-weight: 700;
-             border-radius: 5px; padding: 1px 7px; }}
-QLabel#brand {{ color: {ACCENT}; font-size: 13pt; font-weight: 800; }}
-QLabel#banner {{ background: {WARN}; color: white; font-weight: 700; padding: 8px; border-radius: 8px; }}
-QPushButton {{ background: {LINE}; border: none; border-radius: 8px; padding: 7px 14px; font-weight: 600; }}
-QPushButton:hover {{ background: #3a4258; }}
-QPushButton:pressed {{ background: #222838; }}
-QPushButton#primary {{ background: {ACCENT}; color: white; }}
-QPushButton#primary:hover {{ background: #9387ff; }}
-QPushButton#danger {{ background: #3a1f25; color: #ff9da1; }}
-QPushButton#danger:hover {{ background: #552a33; }}
-QPushButton#chip {{ background: {BG}; padding: 5px 8px; font-size: 9pt; border: 1px solid {LINE}; }}
-QPushButton#chip:hover {{ border-color: {ACCENT}; }}
-QPushButton#seg {{ background: {BG}; color: {DIM}; padding: 6px; }}
-QPushButton#seg:checked {{ background: {ACCENT}; color: white; }}
-QSlider::groove:horizontal {{ height: 6px; background: {BG}; border-radius: 3px; }}
-QSlider::sub-page:horizontal {{ background: {ACCENT}; border-radius: 3px; }}
-QSlider::handle:horizontal {{ background: white; width: 14px; height: 14px; margin: -5px 0; border-radius: 7px; }}
-QSlider::handle:horizontal:hover {{ background: {OUT}; }}
-QCheckBox::indicator, QRadioButton::indicator {{ width: 16px; height: 16px; }}
-QCheckBox::indicator {{ border: 2px solid {LINE}; border-radius: 4px; background: {BG}; }}
-QCheckBox::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; }}
-QRadioButton::indicator {{ border: 2px solid {LINE}; border-radius: 9px; background: {BG}; }}
-QRadioButton::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; }}
-QComboBox {{ background: {BG}; color: white; border: 1px solid {LINE}; border-radius: 6px; padding: 4px 8px; }}
-QComboBox:hover {{ border-color: {ACCENT}; }}
-QComboBox QAbstractItemView {{ background: {CARD}; color: white; selection-background-color: {ACCENT}; }}
-QTabWidget::pane {{ border: none; background: {PANEL}; border-radius: 10px; }}
-QTabBar::tab {{ background: transparent; color: {DIM}; padding: 8px 8px; font-weight: 700; }}
-QTabBar::tab:selected {{ color: white; border-bottom: 2px solid {ACCENT}; }}
-QTabBar::tab:hover {{ color: white; }}
-QListWidget {{ background: {BG}; border: none; border-radius: 8px; font-family: Consolas; font-size: 10pt; }}
-QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
-QPushButton#chip:checked {{ background: {ACCENT}; color: white; }}
-QScrollBar:vertical {{ background: transparent; width: 9px; }}
-QScrollBar::handle:vertical {{ background: {LINE}; border-radius: 4px; min-height: 30px; }}
-QScrollBar:horizontal {{ background: transparent; height: 9px; }}
-QScrollBar::handle:horizontal {{ background: {LINE}; border-radius: 4px; min-width: 30px; }}
-QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; width: 0; }}
-QListWidget#nav {{ background: {PANEL}; border-radius: 12px; padding: 8px; font-family: 'Segoe UI';
-                  font-size: 11pt; font-weight: 600; outline: none; }}
-QListWidget#nav::item {{ padding: 11px 12px; border-radius: 8px; color: {DIM}; margin: 2px 0; }}
-QListWidget#nav::item:hover {{ background: {CARD}; color: white; }}
-QListWidget#nav::item:selected {{ background: {ACCENT}; color: white; }}
-QPushButton#mode {{ background: {BG}; color: {DIM}; padding: 6px 14px; border-radius: 0; }}
-QPushButton#mode:checked {{ background: {ACCENT}; color: white; }}
-QFrame#stat {{ background: {CARD}; border: 1px solid {LINE}; border-radius: 12px; }}
-QLabel#big {{ font-size: 17pt; font-weight: 800; color: white; background: transparent; }}
-QMenu {{ background: {CARD}; border: 1px solid {LINE}; }}
-QMenu::item:selected {{ background: {ACCENT}; }}
-"""
+DRILL_HINTS = {
+    "Wavedash": "Press digital trigger with the stick down-sideways. Y must clear the 23u deadzone or the airdodge goes flat.",
+    "Shield drop": "Hold shield, then roll down. First frame past -53u must land at or above -55u (vanilla window).",
+    "Dashback": "Dash one way, then the other. Spending a frame in the opposite tilt zone (23u–64u) turns into a turnaround.",
+    "L-cancel": "Jump, throw an aerial (A, Z, or C-stick), then light-press L/R or tap Z before landing to avoid 40f tech lockout.",
+    "Ledgedash": "Drop from neutral (stick back or down), double-jump within 3 frames, then airdodge down-forward past 23u.",
+    "Pivot laser": "Dash, snap opposite, jump, then press B after jumpsquat with |X| under 48u (0.60) so side B does not fire.",
+    "Firefox angle": "Click Show target, hold the stick steady at that rim angle for 8 frames (3° tolerance), then release for the next.",
+    "Tilt / smash": "From neutral: reaching 0.80 (64u) within 2 frames registers as smash, otherwise tilt. Pick a target to grade.",
+}
 
 
 def toast(title, text):
-    ps = ("[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, "
-          "ContentType = WindowsRuntime] > $null;"
-          "$t=[Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent("
-          "[Windows.UI.Notifications.ToastTemplateType]::ToastText02);"
-          "$n=$t.GetElementsByTagName('text');"
-          "$n.Item(0).AppendChild($t.CreateTextNode($env:T_TITLE)) > $null;"
-          "$n.Item(1).AppendChild($t.CreateTextNode($env:T_TEXT)) > $null;"
-          "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("
-          "'{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe')"
-          ".Show([Windows.UI.Notifications.ToastNotification]::new($t))")
-    try:
-        subprocess.Popen(["powershell", "-NoProfile", "-Command", ps],
-                         env=dict(os.environ, T_TITLE=title, T_TEXT=text), creationflags=0x08000000)
-    except OSError:
-        pass
-
-
-def shine_pixmap(size=64, glow=True):
-    """Original 'shine' style mark: glowing hexagon with a six-point star."""
-    pm = QPixmap(size, size)
-    pm.fill(Qt.transparent)
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.Antialiasing)
-    c = size / 2
-
-    def hexagon(r, rot=0):
-        return QPolygonF([QPointF(c + r * math.cos(math.radians(rot + 60 * i)),
-                                  c + r * math.sin(math.radians(rot + 60 * i))) for i in range(6)])
-    if glow:
-        for i, a in enumerate((40, 70)):
-            col = QColor(OUT)
-            col.setAlpha(a)
-            p.setPen(QPen(col, size * (0.10 - 0.04 * i)))
-            p.setBrush(Qt.NoBrush)
-            p.drawPolygon(hexagon(size * 0.42, 30))
-    fill = QColor("#1b5f8c")
-    fill.setAlpha(230)
-    p.setBrush(fill)
-    p.setPen(QPen(QColor("#9ff3ff"), max(1.5, size * 0.045)))
-    p.drawPolygon(hexagon(size * 0.42, 30))
-    star = []
-    for i in range(12):
-        r = size * (0.30 if i % 2 == 0 else 0.13)
-        a = math.radians(-90 + 30 * i)
-        star.append(QPointF(c + r * math.cos(a), c + r * math.sin(a)))
-    p.setPen(Qt.NoPen)
-    p.setBrush(QColor("#eaffff"))
-    p.drawPolygon(QPolygonF(star))
-    p.end()
-    return pm
-
-
-def app_icon():
-    ic = QIcon()
-    for sz in (16, 24, 32, 48, 64, 128, 256):
-        ic.addPixmap(shine_pixmap(sz, glow=sz >= 32))
-    return ic
-
-
-def card(title=None):
-    f = QFrame()
-    f.setObjectName("card")
-    lay = QVBoxLayout(f)
-    lay.setContentsMargins(14, 12, 14, 12)
-    lay.setSpacing(6)
-    if title:
-        h = QLabel(title.upper())
-        h.setObjectName("h2")
-        lay.addWidget(h)
-    return f, lay
-
-
-def label(text, name=None, wrap=False):
-    l = QLabel(text)
-    if name:
-        l.setObjectName(name)
-    l.setWordWrap(wrap)
-    return l
-
-
-class ElidedLabel(QLabel):
-    """Single-line label that shrinks (with ... at the end) instead of forcing the window wider."""
-    def __init__(self, text=""):
-        super().__init__()
-        self._full = text
-        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.setMinimumWidth(0)
-
-    def setText(self, t):
-        if t != self._full:
-            self._full = t
-            self.setToolTip(t)
-            self._elide()
-
-    def resizeEvent(self, e):
-        super().resizeEvent(e)
-        self._elide()
-
-    def _elide(self):
-        QLabel.setText(self, self.fontMetrics().elidedText(self._full, Qt.ElideRight, max(0, self.width())))
-
-
-class WrapCheck(QCheckBox):
-    """QCheckBox whose text word-wraps. A plain QCheckBox forces the page as wide as its longest text."""
-    IND = 26
-
-    def __init__(self, text=""):
-        super().__init__()
-        self.lbl = QLabel(text, self)
-        self.lbl.setWordWrap(True)
-        self.lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self.lbl.setStyleSheet("background: transparent;")
-        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
-
-    def setText(self, t):
-        self.lbl.setText(t)
-        self.updateGeometry()
-
-    def hitButton(self, pos):
-        return self.rect().contains(pos)     # the text is clickable too, not only the box
-
-    def hasHeightForWidth(self):
-        return True
-
-    def heightForWidth(self, w):
-        return max(22, self.lbl.heightForWidth(max(40, w - self.IND)))
-
-    def sizeHint(self):
-        return QSize(260, self.heightForWidth(260))
-
-    def minimumSizeHint(self):
-        return QSize(120, self.heightForWidth(120))
-
-    def resizeEvent(self, e):
-        super().resizeEvent(e)
-        self.lbl.setGeometry(self.IND, 0, max(40, self.width() - self.IND), self.height())
-
-
-def reflow(grid, widgets, cols):
-    """Re-place widgets in a QGridLayout with `cols` columns (used to go 2 -> 1 column on narrow pages)."""
-    for w in widgets:
-        grid.removeWidget(w)
-    for i, w in enumerate(widgets):
-        grid.addWidget(w, i // cols, i % cols)
-    for c in range(2):
-        grid.setColumnStretch(c, 1 if c < cols else 0)
-
-
-def button(text, cb, kind=None):
-    b = QPushButton(text)
-    if kind:
-        b.setObjectName(kind)
-    b.setCursor(Qt.PointingHandCursor)
-    b.clicked.connect(cb)
-    return b
-
-
-class WheelGuard(QObject):
-    """Scrolling a page must never change the slider, dropdown or tab under the cursor.
-    The wheel event is passed on to the page instead."""
-    def eventFilter(self, obj, e):
-        if e.type() == QEvent.Wheel:
-            area = obj.parentWidget()
-            while area is not None and not isinstance(area, QScrollArea):
-                area = area.parentWidget()
-            if area is not None:
-                QApplication.sendEvent(area.verticalScrollBar(), e)
-            e.accept()
-            return True
-        return False
-
-    def protect(self, root):
-        for cls in (QSlider, QComboBox, QTabBar):
-            for w in root.findChildren(cls):
-                w.installEventFilter(self)
-
-
-class ValueSlider(QSlider):
-    pressedBefore = Signal()
-    doubleClicked = Signal()
-
-    def mousePressEvent(self, e):
-        self.pressedBefore.emit()
-        super().mousePressEvent(e)
-
-    def mouseDoubleClickEvent(self, e):
-        self.doubleClicked.emit()
-
-
-def step_of(k):
-    lo, hi = SETTINGS[k][1], SETTINGS[k][2]
-    if k in ("wd_y", "sd_y", "md_x", "ffs_x"):
-        return 1 / 80
-    if k == "gate_mode" or (hi > 2 and k != "notch_ang"):
-        return 1
-    return 0.01
-
-
-def fmt(k, v):
-    return f"{v:g}  ({round(v * 80)}u)" if k in ("wd_y", "sd_y", "md_x", "ffs_x") else f"{v:g}"
-
-
-# ---------------------------------------------------------------- drawing widgets
-class PadView(QWidget):
-    def __init__(self, win):
-        super().__init__()
-        self.w = win
-        self.small = False
-        self.setMinimumHeight(110)
-
-    def S(self, k):
-        return self.w.settings[SKEYS.index(k)]
-
-    def paintEvent(self, _):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        p.fillRect(self.rect(), QColor(PANEL))
-        # visible part of the 760x400 drawing is x 50..710, y 15..395: crop the empty margin so it draws bigger
-        VW, VH, X0, Y0 = 660, 380, 50, 15
-        k = min(self.width() / VW, self.height() / VH)
-        self.small = k < 0.62                  # too small for the secondary text
-        p.translate((self.width() - VW * k) / 2 - X0 * k, (self.height() - VH * k) / 2 - Y0 * k)
-        p.scale(k, k)
-        s = self.w.state
-        cx = 380
-        b = to_gc(int(s[SI["obuttons"]]))     # what the game receives, in GameCube names
-        # --- shoulder triggers (L / R) with analog fill: orange = raw, cyan = output
-        for side, rk, ok_, x0, flip in (("L", "rlt", "olt", cx - 300, False), ("R", "rrt", "ort", cx + 140, True)):
-            sh = QPainterPath()
-            sh.addRoundedRect(QRectF(x0, 28, 160, 34), 16, 16)
-            p.fillPath(sh, QColor("#2c2750"))
-            for frac, col, y0, h in ((s[SI[rk]], RAW, 30, 8), (s[SI[ok_]], OUT, 42, 16)):
-                w_ = 150 * max(0.0, min(1.0, frac))
-                xx = x0 + 155 - w_ if flip else x0 + 5
-                p.setPen(Qt.NoPen)
-                p.setBrush(QColor(col))
-                p.drawRoundedRect(QRectF(xx, y0, w_, h), 4, 4)
-            full = self.S("trig_full")
-            xf = x0 + 155 - 150 * full if flip else x0 + 5 + 150 * full
-            p.setPen(QPen(QColor(WARN), 2))
-            p.drawLine(QPointF(xf, 26), QPointF(xf, 64))
-            p.setPen(QColor("white"))
-            p.setFont(QFont("Segoe UI", 11, QFont.Bold))
-            p.drawText(QRectF(x0 - 26 if not flip else x0 + 164, 30, 24, 30), Qt.AlignCenter, side)
-        # --- body: GameCube silhouette (center block + two angled grips)
-        body = QPainterPath()
-        body.addRoundedRect(QRectF(cx - 235, 70, 470, 190), 90, 90)
-        for sx in (-1, 1):
-            grip = QPainterPath()
-            grip.addEllipse(QRectF(-75, -125, 150, 250))
-            tr = QTransform()
-            tr.translate(cx + sx * 215, 255)
-            tr.rotate(-18 * sx)
-            body = body.united(tr.map(grip))
-        p.setPen(QPen(QColor("#6a5fb0"), 2.5))
-        p.setBrush(QColor("#3a3368"))
-        p.drawPath(body.simplified())
-        # face plate highlight
-        hl = QColor("#ffffff")
-        hl.setAlpha(14)
-        p.setPen(Qt.NoPen)
-        p.setBrush(hl)
-        p.drawRoundedRect(QRectF(cx - 210, 80, 420, 80), 60, 40)
-        # --- Z button (purple, top right)
-        p.setPen(QPen(QColor("#9b7bff"), 1.5))
-        p.setBrush(QColor("#b39cff") if b & BTN["RB"] else QColor("#4b3f8a"))
-        p.drawRoundedRect(QRectF(cx + 165, 64, 70, 14), 6, 6)
-        p.setPen(QColor("white"))
-        p.setFont(QFont("Segoe UI", 8, QFont.Bold))
-        p.drawText(QRectF(cx + 165, 64, 70, 14), Qt.AlignCenter, "Z")
-        # LB (walk modifier) small tab top left
-        p.setPen(QPen(QColor(LINE), 1))
-        p.setBrush(QColor(OUT) if b & BTN["LB"] else QColor("#2c2750"))
-        p.drawRoundedRect(QRectF(cx - 235, 64, 60, 14), 6, 6)
-        p.setPen(QColor(FG))
-        p.setFont(QFont("Segoe UI", 7, QFont.Bold))
-        p.drawText(QRectF(cx - 235, 64, 60, 14), Qt.AlignCenter, "LB")
-        # --- Start
-        p.setPen(QPen(QColor("#8b84c4"), 1.5))
-        p.setBrush(QColor(FG) if b & BTN["START"] else QColor("#2a2550"))
-        p.drawEllipse(QPointF(cx, 165), 10, 10)
-        # --- face buttons: big green A, red B, kidney X / Y
-        def face(c, rx, ry, rot, on, col, text, fs=11):
-            p.save()
-            p.translate(c)
-            p.rotate(rot)
-            p.setPen(QPen(QColor(col).lighter(130), 2))
-            p.setBrush(QColor(col) if on else QColor(col).darker(260))
-            p.drawEllipse(QPointF(0, 0), rx, ry)
-            p.restore()
-            p.setPen(QColor("white"))
-            p.setFont(QFont("Segoe UI", fs + (4 if self.small else 0), QFont.Bold))
-            p.drawText(QRectF(c.x() - 20, c.y() - 20, 40, 40), Qt.AlignCenter, text)
-        face(QPointF(cx + 200, 165), 34, 34, 0, b & BTN["A"], "#21b36b", "A", 14)
-        face(QPointF(cx + 140, 212), 20, 20, 0, b & BTN["B"], "#e0454c", "B")
-        face(QPointF(cx + 252, 150), 14, 30, -18, b & BTN["X"], "#9aa0b4", "X", 9)
-        face(QPointF(cx + 192, 105), 30, 13, -12, b & BTN["Y"], "#9aa0b4", "Y", 9)
-        # --- D-pad
-        dc = QPointF(cx - 115, 292)
-        for name, dx, dy in (("UP", 0, -15), ("DOWN", 0, 15), ("LEFT", -15, 0), ("RIGHT", 15, 0)):
-            p.setPen(QPen(QColor("#8b84c4"), 1))
-            p.setBrush(QColor(OUT) if b & BTN[name] else QColor("#262147"))
-            p.drawRoundedRect(QRectF(dc.x() + dx - 9, dc.y() + dy - 9, 18, 18), 3, 3)
-        p.setBrush(QColor("#262147"))
-        p.setPen(Qt.NoPen)
-        p.drawRect(QRectF(dc.x() - 9, dc.y() - 9, 18, 18))
-        # --- sticks: grey main stick, yellow C-stick
-        self.stick(p, cx - 190, 172, 72, (s[SI["rlx"]], s[SI["rly"]]), (s[SI["olx"]], s[SI["oly"]]), "Main stick")
-        self.stick(p, cx + 115, 300, 48, (s[SI["rrx"]], s[SI["rry"]]), (s[SI["orx"]], s[SI["ory"]]), "C-stick", False,
-                   tint="#e2b93b")
-        p.setPen(QColor(DIM))
-        p.setFont(QFont("Segoe UI", 8))
-        if not self.small:
-            p.drawText(QRectF(cx - 150, 378, 300, 16), Qt.AlignCenter, "Buttons show what the game receives")
-        p.end()
-
-    def stick(self, p, cx, cy, r, raw, out, name, zones=True, tint=None):
-        gm, gd = int(round(self.S("gate_mode"))), self.S("oct_diag")
-        pts = [QPointF(cx + r * gate_radius(math.radians(i * 5), gm, gd) * math.cos(math.radians(i * 5)),
-                       cy - r * gate_radius(math.radians(i * 5), gm, gd) * math.sin(math.radians(i * 5)))
-               for i in range(72)]
-        p.setPen(QPen(QColor(tint or "#8a8fa8"), 2.5))
-        p.setBrush(QColor("#14121f"))
-        p.drawPolygon(QPolygonF(pts))
-        if zones:
-            # Melee deadzone is per axis: |x| < 0.2875 ignores horizontal, |y| < 0.2875 ignores vertical.
-            p.save()
-            clip = QPainterPath()
-            clip.addPolygon(QPolygonF(pts))
-            p.setClipPath(clip)
-            dz = DZ_MELEE * r
-            xb, yb = QColor("#ff5a9e"), QColor("#5ab4ff")
-            ax, ay = abs(out[0]) < DZ_MELEE, abs(out[1]) < DZ_MELEE
-            xb.setAlpha(70 if ax else 34)
-            yb.setAlpha(70 if ay else 34)
-            p.setPen(Qt.NoPen)
-            p.setBrush(xb)
-            p.drawRect(QRectF(cx - dz, cy - r, 2 * dz, 2 * r))      # X deadzone (vertical band)
-            p.setBrush(yb)
-            p.drawRect(QRectF(cx - r, cy - dz, 2 * r, 2 * dz))      # Y deadzone (horizontal band)
-            p.setPen(QPen(QColor("#4f5770"), 1, Qt.DashLine))       # smash / dash threshold per axis
-            for v in (-0.8, 0.8):
-                p.drawLine(QPointF(cx + v * r, cy - r), QPointF(cx + v * r, cy + r))
-                p.drawLine(QPointF(cx - r, cy - v * r), QPointF(cx + r, cy - v * r))
-            p.restore()
-            p.setFont(QFont("Segoe UI", 7, QFont.Bold))
-            p.setPen(QColor("#ff8fbf"))
-            p.drawText(QPointF(cx + dz + 2, cy - r + 10), "X dz")
-            p.setPen(QColor("#8fcaff"))
-            p.drawText(QPointF(cx + r - 26, cy - dz - 3), "Y dz")
-            p.setPen(QColor("#6a7290"))
-            p.drawText(QPointF(cx + 0.8 * r + 2, cy + r - 4), "0.8")
-            if self.S("notch_on") >= 0.5:
-                p.setPen(QPen(QColor(GOLD), 2.5, Qt.SolidLine, Qt.RoundCap))
-                for n, _ty in notches_from(self.S):
-                    th = math.radians(n)
-                    gr = gate_radius(th, gm, gd)
-                    p.drawLine(QPointF(cx + r * 0.72 * math.cos(th), cy - r * 0.72 * math.sin(th)),
-                               QPointF(cx + r * gr * math.cos(th), cy - r * gr * math.sin(th)))
-            tr = self.w.trainer
-            if tr.active and tr.ff_target is not None and not tr.ff_wait:
-                th = math.radians(tr.ff_target)
-                p.setPen(QPen(QColor("#ff8fbf"), 4, Qt.SolidLine, Qt.RoundCap))
-                p.drawLine(QPointF(cx, cy), QPointF(cx + r * math.cos(th), cy - r * math.sin(th)))
-        p.setPen(QPen(QColor("#262b38"), 1))
-        p.drawLine(QPointF(cx - r, cy), QPointF(cx + r, cy))
-        p.drawLine(QPointF(cx, cy - r), QPointF(cx, cy + r))
-        rp = QPointF(cx + raw[0] * r, cy - raw[1] * r)
-        op = QPointF(cx + out[0] * r, cy - out[1] * r)
-        p.setPen(QPen(QColor(RAW), 1))
-        p.drawLine(QPointF(cx, cy), rp)
-        p.setPen(QPen(QColor(RAW), 2))
-        p.setBrush(Qt.NoBrush)
-        p.drawEllipse(rp, 9, 9)
-        glow = QColor(OUT)
-        glow.setAlpha(70)
-        p.setPen(Qt.NoPen)
-        p.setBrush(glow)
-        p.drawEllipse(op, 10, 10)
-        p.setBrush(QColor(OUT))
-        p.drawEllipse(op, 6, 6)
-        p.setPen(QColor(DIM))
-        p.setFont(QFont("Segoe UI", 9))
-        p.drawText(QRectF(cx - r, cy - r - 22, 2 * r, 16), Qt.AlignCenter, name)
-        if not getattr(self, "small", False):
-            p.setFont(QFont("Consolas", 8))
-            p.drawText(QRectF(cx - 120, cy + r + 6, 240, 14), Qt.AlignCenter,
-                       f"raw {raw[0]:+.2f},{raw[1]:+.2f}   out {out[0]:+.2f},{out[1]:+.2f}")
-
-
-class GraphView(QWidget):
-    def __init__(self, win):
-        super().__init__()
-        self.w = win
-        self.setMinimumHeight(90)
-
-    def paintEvent(self, _):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        p.fillRect(self.rect(), QColor(PANEL))
-        W, H = self.width(), self.height()
-        h = self.w.hist[:]
-        i0 = self.w.hidx.value
-        half = (H - 34) / 2
-        step = max(1, HIST // max(W, 1))
-        for row, (ri, oi, name) in enumerate(((0, 1, "Main stick X"), (2, 3, "Main stick Y"))):
-            top = 22 + row * (half + 8)
-            mid = top + half / 2
-            p.setPen(QColor(DIM))
-            p.setFont(QFont("Segoe UI", 9))
-            p.drawText(QPointF(10, top - 4), f"{name}  ·  last 2 s")
-            for v, col in ((0.2875, "#30364a"), (-0.2875, "#30364a"), (0.8, "#3e4660"), (-0.8, "#3e4660")):
-                y = mid - v * half / 2
-                p.setPen(QPen(QColor(col), 1, Qt.DashLine))
-                p.drawLine(QPointF(0, y), QPointF(W, y))
-            for idx, col in ((ri, RAW), (oi, OUT)):
-                path = QPainterPath()
-                first = True
-                for j in range(0, HIST, step):
-                    kk = (i0 + j) % HIST
-                    pt = QPointF(j * W / HIST, mid - h[kk * 4 + idx] * half / 2)
-                    if first:
-                        path.moveTo(pt)
-                        first = False
-                    else:
-                        path.lineTo(pt)
-                p.setPen(QPen(QColor(col), 1.8))
-                p.setBrush(Qt.NoBrush)
-                p.drawPath(path)
-        p.end()
-
-
-class PolarView(QWidget):
-    """Calibration result: max reach per angle vs the unit circle."""
-
-    def __init__(self):
-        super().__init__()
-        self.data = None
-        self.live = []
-        self.setMinimumHeight(220)
-
-    def paintEvent(self, _):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        c = QPointF(self.width() / 2, self.height() / 2)
-        r = min(self.width(), self.height()) / 2 - 12
-        p.setPen(QPen(QColor(LINE), 1, Qt.DashLine))
-        p.drawEllipse(c, r, r)
-        p.drawEllipse(c, r * 0.5, r * 0.5)
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor(RAW))
-        for x, y in self.live[-400:]:
-            p.drawEllipse(QPointF(c.x() + x * r, c.y() - y * r), 1.5, 1.5)
-        if self.data:
-            n = len(self.data)
-            pts = [QPointF(c.x() + v * r * math.cos(math.radians((i + 0.5) * 360 / n)),
-                           c.y() - v * r * math.sin(math.radians((i + 0.5) * 360 / n)))
-                   for i, v in enumerate(self.data) if v > 0]
-            p.setPen(QPen(QColor(OUT), 2))
-            fill = QColor(OUT)
-            fill.setAlpha(40)
-            p.setBrush(fill)
-            p.drawPolygon(QPolygonF(pts))
-        p.end()
-
-
-class HistoryChart(QWidget):
-    COLORS = {"Wavedash": OUT, "Shield drop": GOLD, "Tilt / smash": "#a99dff", "Dashback": OK,
-              "Pivot laser": RAW, "Firefox angle": "#ff8fbf"}
-
-    def __init__(self, colors=None):
-        super().__init__()
-        self.colors = colors or self.COLORS
-        self.series = {}
-        self.setMinimumHeight(170)
-
-    def paintEvent(self, _):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        W, H = self.width(), self.height()
-        l, t, r, b = 34, 10, 10, 22
-        p.setPen(QColor(DIM))
-        p.setFont(QFont("Segoe UI", 8))
-        for pct in (0, 50, 100):
-            y = t + (H - t - b) * (1 - pct / 100)
-            p.drawText(QPointF(4, y + 4), f"{pct}%")
-            p.setPen(QPen(QColor(LINE), 1, Qt.DashLine))
-            p.drawLine(QPointF(l, y), QPointF(W - r, y))
-            p.setPen(QColor(DIM))
-        days = sorted({d for ser in self.series.values() for d, _, _ in ser})
-        if not days:
-            p.drawText(QRectF(0, 0, W, H), Qt.AlignCenter, "No history yet: results are saved every minute.")
-            return
-        xs = {d: l + (W - l - r) * (i / max(1, len(days) - 1)) for i, d in enumerate(days)}
-        for name, ser in self.series.items():
-            col = QColor(self.colors.get(name, FG))
-            path = QPainterPath()
-            for i, (d, pct, _n) in enumerate(ser):
-                pt = QPointF(xs[d], t + (H - t - b) * (1 - pct / 100))
-                path.moveTo(pt) if i == 0 else path.lineTo(pt)
-                p.setPen(Qt.NoPen)
-                p.setBrush(col)
-                p.drawEllipse(pt, 3, 3)
-            p.setPen(QPen(col, 2))
-            p.setBrush(Qt.NoBrush)
-            p.drawPath(path)
-        p.setPen(QColor(DIM))
-        p.drawText(QPointF(l, H - 6), days[0][5:])
-        if len(days) > 1:
-            p.drawText(QPointF(W - r - 30, H - 6), days[-1][5:])
-        p.end()
+    """Lightweight native notification via Qt tray icon (no PowerShell subprocess spawning)."""
+    app = QApplication.instance()
+    win = getattr(app, "_main", None) if app else None
+    if win is not None and hasattr(win, "notify"):
+        win.notify(title, text)
 
 
 # ---------------------------------------------------------------- main window
-from .ui_safety import SafetyMixin  # noqa: E402  (these need the helpers above)
+from .ui_safety import SafetyMixin  # noqa: E402
 from .ui_controller import ControllerMixin  # noqa: E402
 from .ui_stick import StickMixin  # noqa: E402
 from .ui_game import GameMixin  # noqa: E402
@@ -648,14 +98,19 @@ from .overlay import Overlay  # noqa: E402
 
 
 class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
+    driverProgress = Signal(int, str)
+    driverFinished = Signal(bool, str)
+
     def __init__(self, start_hidden=False):
         super().__init__()
         self.setWindowTitle("Melee Tuner")
         self.setWindowIcon(app_icon())
-        self.resize(1400, 880)
-        self.setMinimumSize(640, 420)       # below this nothing can lay out; tiling WMs honour it
+        self.resize(1420, 880)
+        self.setMinimumSize(640, 420)
         self.layout_mode = None
+
         self.settings = mp.Array("d", [SETTINGS[k][0] for k in SKEYS], lock=False)
+        self.settings_gen = mp.Value("i", 1, lock=False)
         self.state = mp.Array("d", len(SI), lock=False)
         self.hist = mp.Array("f", HIST * 4, lock=False)
         self.hidx = mp.Value("i", 0, lock=False)
@@ -663,6 +118,7 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
         self.events = mp.Queue(200)
         self.stop_ev = mp.Event()
         self.proc = None
+
         self.sliders, self.checks, self.vals = {}, {}, {}
         self.undo_stack, self.session_log = [], []
         self.change_pending, self.logged_snap = None, None
@@ -678,6 +134,15 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
         self.disc_since = None
         self.probe = None
         self.probe_next = 0.0
+        self._bg_div = 0
+        self._last_pad_sig = None
+        self._last_hist_idx = -1
+        self._hw_next = 0.0
+        self.detected_pads = []
+        self._drv_installing = False
+        self._vigem_cached = driver.vigem_installed()
+        self._hidhide_cached = driver.hidhide_installed()
+
         self.obs = InputDisplayServer(self.obs_state)
         self.overlay = Overlay(self)
         self.load_profile(silent=True)
@@ -685,28 +150,42 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
         self.init_sessions()
         self.init_health()
         self.init_game()
+
+        self.driverProgress.connect(self._on_driver_progress)
+        self.driverFinished.connect(self._on_driver_finished)
+
         self.build()
         self.build_tray()
         self.build_activation_server()
         QShortcut(QKeySequence.Undo, self).activated.connect(self.undo)
         QShortcut(QKeySequence("Ctrl+Q"), self).activated.connect(self.quit_app)
         self.start_engine()
+
         self.ui_timer = QTimer(self, timeout=self.tick, interval=33)
         self.ui_timer.start()
-        self.fast_timer = QTimer(self, timeout=self.fast_tick, interval=16)   # ~Melee frame
+        self.fast_timer = QTimer(self, timeout=self.fast_tick, interval=16)
         self.fast_timer.start()
         self.hist_timer = QTimer(self, timeout=self.commit_history, interval=60000)
         self.hist_timer.start()
+
         if self.cfg.get("obs_on"):
             self.toggle_obs(True)
         if self.cfg.get("overlay_on"):
             self.toggle_overlay(True)
         if start_hidden and self.close_mode() != "tray":
-            self.showMinimized()          # autostart: stays on the taskbar, in Task Manager > Apps
+            self.showMinimized()
         elif not start_hidden:
             self.showMaximized()
             if not self.cfg.get("wizard_done"):
-                QTimer.singleShot(600, self.open_wizard)
+                QTimer.singleShot(500, self.open_wizard)
+
+    # ---------- notifications ----------
+    def notify(self, title, text):
+        if hasattr(self, "tray") and self.tray.isVisible():
+            try:
+                self.tray.showMessage(title, text, QSystemTrayIcon.Information, 3000)
+            except Exception:
+                pass
 
     # ---------- config ----------
     def load_appcfg(self):
@@ -717,8 +196,6 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
             return {}
 
     def close_mode(self):
-        # minimize (default): window stays on the taskbar and in Task Manager > Apps.
-        # tray: hide to the notification area. quit: close the app.
         m = self.cfg.get("close_mode", "minimize")
         return m if m in ("minimize", "tray", "quit") else "minimize"
 
@@ -730,135 +207,189 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
     def build(self):
         root = QWidget(objectName="root")
         self.setCentralWidget(root)
-        v = QVBoxLayout(root)
-        v.setContentsMargins(14, 10, 14, 12)
-        v.setSpacing(10)
-        self.banner = label("", "banner")
-        self.banner.hide()
-        v.addWidget(self.banner)
+        outer = QVBoxLayout(root)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
 
-        # header: brand · mode switch · status · badges · engine button
-        top = QHBoxLayout()
+        # --- Top Header Bar (52px, quiet Graphite chrome) ---
+        header = QWidget(objectName="header")
+        header.setFixedHeight(52)
+        top = QHBoxLayout(header)
+        top.setContentsMargins(16, 0, 16, 0)
         top.setSpacing(8)
+
         logo = QLabel()
-        logo.setPixmap(shine_pixmap(30))
+        logo.setPixmap(shine_pixmap(24))
         top.addWidget(logo)
         self.brand = label("Melee Tuner", "brand")
         top.addWidget(self.brand)
         top.addSpacing(8)
+
         self.mode_group = QButtonGroup(self)
-        seg = QFrame()
-        seg.setStyleSheet(f"QFrame{{background:{BG}; border:1px solid {LINE}; border-radius:8px;}}")
+        seg = QFrame(objectName="mode_wrap")
         sl = QHBoxLayout(seg)
-        sl.setContentsMargins(0, 0, 0, 0)
-        sl.setSpacing(0)
-        for i, t in enumerate(("Beginner", "Advanced")):
+        sl.setContentsMargins(2, 2, 2, 2)
+        sl.setSpacing(2)
+        for i, t in enumerate(("Simple", "Pro")):
             b = QPushButton(t)
             b.setObjectName("mode")
             b.setCheckable(True)
             b.setCursor(Qt.PointingHandCursor)
+            b.setToolTip("Simple: goal-oriented Melee presets" if i == 0 else "Pro: full 1/80 unit sliders, angles, and macros")
             self.mode_group.addButton(b, i)
             sl.addWidget(b)
         self.mode_group.idClicked.connect(lambda i: self.set_mode("advanced" if i else "beginner"))
-        seg.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)   # never squeezed: "Beginner" stays whole
+        seg.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         top.addWidget(seg)
         top.addSpacing(8)
-        self.status = ElidedLabel("")
+
+        self.status_dot = QLabel("●")
+        self.status_dot.setStyleSheet(f"color:{DIM}; font-size:9pt; background:transparent;")
+        top.addWidget(self.status_dot)
+        self.status = ElidedLabel("Starting engine…")
+        self.status.setStyleSheet(f"color:{T.FG_SEC}; font-size:9.5pt; background:transparent;")
         top.addWidget(self.status, 1)
-        self.live_btn = QPushButton("◉  Live")
+
+        self.live_btn = QPushButton("Live")
         self.live_btn.setObjectName("chip")
+        self.live_btn.setIcon(icons.make_icon("live", 14, T.FG_SEC, T.FG))
         self.live_btn.setCheckable(True)
         self.live_btn.setCursor(Qt.PointingHandCursor)
         self.live_btn.toggled.connect(lambda _on: self.apply_layout(force=True))
         self.live_btn.hide()
         top.addWidget(self.live_btn)
-        self.legal_badge = QPushButton("")
+
+        self.hdr_lock_btn = self.lock_button(compact=True)
+        top.addWidget(self.hdr_lock_btn)
+
+        self.legal_badge = QPushButton("Ruleset")
         self.legal_badge.setObjectName("chip")
         self.legal_badge.setCursor(Qt.PointingHandCursor)
         top.addWidget(self.legal_badge)
+
         self.char_badge = label("", "val")
         top.addWidget(self.char_badge)
-        self.wiz_btn = button("Setup wizard", self.open_wizard)
+
+        self.wiz_btn = button("Wizard", self.open_wizard, icon_name="setup")
+        self.wiz_btn.setToolTip("Run guided setup wizard")
         top.addWidget(self.wiz_btn)
-        self.btn_run = button("■  Stop", self.toggle_engine, "danger")
+        self.btn_run = button("Stop", self.toggle_engine, "danger", "stop")
         top.addWidget(self.btn_run)
-        v.addLayout(top)
+        outer.addWidget(header)
 
+        # Subtle dismissible notification bar (never screams raw stacktraces)
+        self.banner = label("", "banner")
+        self.banner.hide()
+        banner_wrap = QWidget()
+        bw_lay = QVBoxLayout(banner_wrap)
+        bw_lay.setContentsMargins(16, 8, 16, 0)
+        bw_lay.setSpacing(0)
+        bw_lay.addWidget(self.banner)
+        self.banner_wrap = banner_wrap
+        self.banner_wrap.hide()
+        outer.addWidget(banner_wrap)
+
+        # --- Main Workspace: Sidebar | Page Content | Live Hardware Instrument ---
         body = QHBoxLayout()
-        body.setSpacing(12)
-        v.addLayout(body, 1)
+        body.setContentsMargins(0, 0, 16, 16)
+        body.setSpacing(16)
+        outer.addLayout(body, 1)
 
-        # sidebar
         self.nav = QListWidget(objectName="nav")
-        self.nav.setFixedWidth(176)
+        self.nav.setFixedWidth(204)
+        self.nav.setIconSize(QSize(16, 16))
         self.nav.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.stack = QStackedWidget()
         self.pages = {}
-
         self.nav_items = []
 
-        def add_page(name, icon, widget):
-            self.nav.addItem(QListWidgetItem(f"{icon}   {name}"))
-            self.nav_items.append((icon, name))
-            self.nav.item(self.nav.count() - 1).setToolTip(name)
+        def add_page(name, icon_key, widget):
+            it = QListWidgetItem(icons.make_icon(icon_key, 16, T.FG_SEC, T.FG), f"  {name}")
+            it.setToolTip(name)
+            self.nav.addItem(it)
+            self.nav_items.append((icon_key, name))
             self.stack.addWidget(widget)
             self.pages[name] = self.stack.count() - 1
 
-        add_page("Home", "⌂", self.scroll(self.build_home()))
-        add_page("Setup", "◎", self.inner_tabs([("Calibrate", self.build_calibration()),
-                                                ("Button test", self.build_buttons()),
-                                                ("Stick health", self.build_health())], key="setup_tabs"))
-        add_page("Tuning", "⚙", self.scroll(self.build_tuning()))
-        add_page("Profiles", "☰", self.inner_tabs([("Characters", self.build_profiles()),
-                                                   ("Remap && Dolphin", self.build_remap()),
-                                                   ("History", self.build_versions())], key="profiles_tabs"))
-        add_page("Practice", "▶", self.inner_tabs([("Trainer", self.build_trainer()),
-                                                   ("Replays", self.build_replays())]))
-        add_page("System", "≡", self.scroll(self.build_system()))
+        add_page("Home", "home", self.scroll(self.build_home()))
+        add_page("Setup", "setup", self.inner_tabs([
+            ("Hardware", self.build_hardware()),
+            ("Calibrate", self.build_calibration()),
+            ("Buttons", self.build_buttons()),
+            ("Stick health", self.build_health()),
+        ], key="setup_tabs"))
+        add_page("Tuning", "tuning", self.scroll(self.build_tuning()))
+        add_page("Profiles", "profiles", self.inner_tabs([
+            ("Characters", self.build_profiles()),
+            ("Remap && Dolphin", self.build_remap()),
+            ("History", self.build_versions()),
+        ], key="profiles_tabs"))
+        add_page("Practice", "practice", self.inner_tabs([
+            ("Trainer", self.build_trainer()),
+            ("Replays", self.build_replays()),
+        ], key="practice_tabs"))
+        add_page("System", "system", self.scroll(self.build_system()))
+
         self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
-        self.nav.currentRowChanged.connect(lambda _i: self.live_btn.setChecked(False))   # compact: back to the page
+        self.nav.currentRowChanged.connect(lambda _i: self.live_btn.setChecked(False))
         self.nav.itemClicked.connect(lambda _i: self.live_btn.setChecked(False))
         self.nav.setCurrentRow(0)
         self.legal_badge.clicked.connect(lambda: self.goto("System"))
         body.addWidget(self.nav)
-        self.stack.setMinimumWidth(300)
+
+        self.stack.setMinimumWidth(320)
         self.stack.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         body.addWidget(self.stack, 6)
 
-        # live panel (always visible): controller + graph + snapback stats
+        # --- Right Pane: Live Hardware Instrument + Dual-Channel Oscilloscope ---
         self.pad = PadView(self)
         self.graph = GraphView(self)
-        fr = QFrame(objectName="card")
+        fr = QFrame(objectName="live_shell")
         fl = QVBoxLayout(fr)
-        fl.setContentsMargins(6, 6, 6, 6)
+        fl.setContentsMargins(12, 12, 12, 12)
+        fl.setSpacing(8)
+
         legend = QHBoxLayout()
-        legend.addWidget(label("LIVE", "h2"))
+        legend.setSpacing(10)
+        legend.addWidget(label("Live instrument", "h2"))
+        self.live_mode_tag = label("Virtual pad", "keycap")
+        legend.addWidget(self.live_mode_tag)
         legend.addStretch()
-        for txt, col in (("● after (filter)", OUT), ("● before (raw)", RAW)):
+        for txt, col in (("● Output", OUT), ("○ Raw", RAW)):
             l = QLabel(txt)
-            l.setStyleSheet(f"color:{col}; font-weight:700; background:transparent;")
+            l.setStyleSheet(f"color:{col}; font-size:8.5pt; font-weight:500; background:transparent;")
             legend.addWidget(l)
         fl.addLayout(legend)
         fl.addWidget(self.pad, 5)
         fl.addWidget(self.graph, 3)
-        self.stats = label("")
-        self.stats.setStyleSheet("font-size:11pt; font-weight:700; background:transparent;")
-        fl.addWidget(self.stats)
+
+        foot = QHBoxLayout()
+        foot.setSpacing(8)
+        self.stats = label("Snapbacks blocked: 0 · Leaked: 0", "dim")
+        self.stats.setStyleSheet(f"font-family:'Cascadia Mono','Consolas',monospace; font-size:9pt; color:{T.FG_SEC}; background:transparent;")
+        foot.addWidget(self.stats, 1)
+        fl.addLayout(foot)
+
         self.live_frame = fr
         self.body = body
-        body.addWidget(fr, 5)
+        # Add top margin cleanly via wrapper or direct stretch
+        live_wrap = QWidget()
+        lw_lay = QVBoxLayout(live_wrap)
+        lw_lay.setContentsMargins(0, 16, 0, 0)
+        lw_lay.addWidget(fr)
+        self.live_wrap = live_wrap
+        body.addWidget(live_wrap, 5)
+
         self.set_mode(self.cfg.get("mode", "beginner"), save=False)
+        self.sync_lock()
         self.apply_layout(force=True)
         self.wheel_guard = WheelGuard(self)
         self.wheel_guard.protect(self)
 
     # ---------- responsive layout ----------
-    # wide   >= 1200 px : sidebar with labels (176), page, live panel proportional (original look)
-    # medium  860-1199  : icon-only sidebar (60), page, live panel fixed 340, graph only if tall enough
-    # compact  < 860    : icon-only sidebar, live panel hidden; header "Live" button swaps it in for the page
     def layout_name(self):
         w = self.width()
-        return "wide" if w >= 1200 else ("medium" if w >= 860 else "compact")
+        return "wide" if w >= 1220 else ("medium" if w >= 880 else "compact")
 
     def apply_layout(self, force=False):
         m = self.layout_name()
@@ -867,66 +398,274 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
             return
         self.layout_mode = m
         wide, compact = m == "wide", m == "compact"
-        for i, (icon, name) in enumerate(self.nav_items):
-            self.nav.item(i).setText(f"{icon}   {name}" if wide else icon)
-            self.nav.item(i).setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter if wide else Qt.AlignCenter)
-        self.nav.setFixedWidth(176 if wide else 60)
-        self.nav.setStyleSheet("" if wide else "QListWidget#nav::item { padding: 11px 0px; }")
+        for i, (_ic, name) in enumerate(self.nav_items):
+            it = self.nav.item(i)
+            it.setText(f"  {name}" if wide else "")
+            it.setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter if wide else Qt.AlignCenter)
+        self.nav.setFixedWidth(204 if wide else 56)
+        self.nav.setStyleSheet("" if wide else "QListWidget#nav::item { padding: 0px 14px; }")
         self.brand.setVisible(wide)
         self.wiz_btn.setVisible(wide)
-        self.char_badge.setVisible(not compact)
+        self.char_badge.setVisible(not compact and bool(self.active_char))
         self.live_btn.setVisible(compact)
         if not compact:
             self.live_btn.blockSignals(True)
             self.live_btn.setChecked(False)
             self.live_btn.blockSignals(False)
         show_live = (not compact) or self.live_btn.isChecked()
-        self.live_frame.setVisible(show_live)
+        self.live_wrap.setVisible(show_live)
         self.stack.setVisible(not (compact and show_live))
-        self.live_frame.setMinimumWidth(0)
-        self.live_frame.setMaximumWidth(340 if m == "medium" else 16777215)
-        self.body.setStretch(1, 6)
+        self.live_wrap.setMinimumWidth(0)
+        self.live_wrap.setMaximumWidth(360 if m == "medium" else 16777215)
+        self.body.setStretch(1, 7)
         self.body.setStretch(2, 5)
         self.fit_live()
+        self._reflow_grids()
+
+    def _reflow_grids(self):
+        w = self.stack.width()
+        if hasattr(self, "home_grid"):
+            reflow(self.home_grid, self.home_widgets, 1 if w < 460 else (4 if w >= 860 else 2))
+            reflow(self.qa_grid, self.qa_widgets, 1 if w < 460 else (3 if w >= 780 else 2))
+        if hasattr(self, "ready_grid"):
+            reflow(self.ready_grid, self.ready_tiles, 1 if w < 720 else 3)
 
     def fit_live(self):
-        # graph needs ~90 px + pad ~110 px + header/stats ~70 px; otherwise drop the graph, keep the pad
         self.graph.setVisible(self.height() >= 560 or (self.layout_mode == "compact" and self.height() >= 480))
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self.apply_layout()
-        if hasattr(self, "home_grid"):
-            narrow = self.stack.width() < 560
-            reflow(self.home_grid, self.home_widgets, 1 if narrow else 2)
-            reflow(self.qa_grid, self.qa_widgets, 1 if narrow else 2)
+        self._reflow_grids()
 
     def goto(self, name):
         self.nav.setCurrentRow(self.pages[name])
 
     def inner_tabs(self, items, key=None):
         t = QTabWidget()
+        t.tabBar().setUsesScrollButtons(False)
+        t.setContentsMargins(0, 8, 0, 0)
         for name, wdg in items:
             t.addTab(self.scroll(wdg), name)
         if key:
             setattr(self, key, t)
         return t
 
-    # ----- home
-    def build_home(self):
-        w, lay, _ = self.page("Home", "Your controller at a glance. Everything important is one click away.")
+    # ---------- 1-Click Readiness Flow + ViGEmBus Installer ----------
+    def build_readiness(self):
+        f = QFrame(objectName="readiness")
+        f.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        lay = QVBoxLayout(f)
+        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setSpacing(10)
+
+        hdr = QVBoxLayout()
+        hdr.setSpacing(2)
+        self.ready_title = label("Setup checklist", "h2")
+        hdr.addWidget(self.ready_title)
+        self.ready_summary = label("", "dim", True)
+        hdr.addWidget(self.ready_summary)
+        lay.addLayout(hdr)
+
+        self.ready_body = QWidget()
+        rb_lay = QVBoxLayout(self.ready_body)
+        rb_lay.setContentsMargins(0, 0, 0, 0)
+        rb_lay.setSpacing(8)
+
         grid = QGridLayout()
-        grid.setSpacing(10)
+        grid.setSpacing(8)
+        self.ready_grid = grid
+        self.ready_tiles = []
+
+        def mk_tile(step_num, title):
+            tile = QFrame(objectName="step_tile")
+            tl = QVBoxLayout(tile)
+            tl.setContentsMargins(12, 10, 12, 10)
+            tl.setSpacing(4)
+            top_r = QHBoxLayout()
+            top_r.setSpacing(6)
+            dot = QLabel("●")
+            dot.setStyleSheet(f"color:{DIM}; font-size:8pt;")
+            top_r.addWidget(dot)
+            top_r.addWidget(label(f"{step_num}. {title}", "h2"))
+            top_r.addStretch()
+            tl.addLayout(top_r)
+            st = label("", "dim", True)
+            tl.addWidget(st)
+            self.ready_tiles.append(tile)
+            return tile, tl, dot, st
+
+        t1, l1, self.rd_drv_dot, self.rd_drv_lbl = mk_tile("1", "Virtual driver")
+        self.rd_drv_btn = button("Install ViGEmBus", self.start_vigem_install, "primary", "download")
+        l1.addWidget(self.rd_drv_btn)
+        self.rd_drv_prog = QProgressBar()
+        self.rd_drv_prog.setRange(0, 100)
+        self.rd_drv_prog.hide()
+        l1.addWidget(self.rd_drv_prog)
+        l1.addStretch()
+
+        t2, l2, self.rd_pad_dot, self.rd_pad_lbl = mk_tile("2", "Controller")
+        self.rd_pad_btn = button("Hardware presets", lambda: (self.goto("Setup"), self.setup_tabs.setCurrentIndex(0)))
+        l2.addWidget(self.rd_pad_btn)
+        l2.addStretch()
+
+        t3, l3, self.rd_dol_dot, self.rd_dol_lbl = mk_tile("3", "Slippi Dolphin")
+        self.rd_dol_btn = button("Sync Dolphin", self.quick_sync_dolphin, "primary")
+        l3.addWidget(self.rd_dol_btn)
+        l3.addStretch()
+
+        for i, tile in enumerate((t1, t2, t3)):
+            grid.addWidget(tile, i, 0)
+        rb_lay.addLayout(grid)
+        lay.addWidget(self.ready_body)
+        return f
+
+    def start_vigem_install(self):
+        if self._drv_installing:
+            return
+        self._drv_installing = True
+        self.rd_drv_btn.setEnabled(False)
+        self.rd_drv_btn.setText("Installing…")
+        self.rd_drv_prog.setValue(0)
+        self.rd_drv_prog.show()
+        if hasattr(self, "hw_drv_btn"):
+            self.hw_drv_btn.setEnabled(False)
+            self.hw_drv_btn.setText("Installing…")
+
+        cache_dir = os.path.join(DATA, "drivers")
+
+        def worker():
+            ok, msg = driver.install_vigem(
+                ROOT, cache_dir,
+                progress_cb=lambda pct, txt: self.driverProgress.emit(pct, txt),
+            )
+            self.driverFinished.emit(ok, msg)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_driver_progress(self, pct, txt):
+        self.rd_drv_prog.setValue(max(0, min(100, pct)))
+        self.rd_drv_lbl.setText(txt)
+        if hasattr(self, "hw_drv_lbl"):
+            self.hw_drv_lbl.setText(txt)
+
+    def _on_driver_finished(self, ok, msg):
+        self._drv_installing = False
+        self._vigem_cached = driver.vigem_installed()
+        self.rd_drv_prog.hide()
+        self.rd_drv_btn.setEnabled(True)
+        self.rd_drv_btn.setText("Install ViGEmBus")
+        if hasattr(self, "hw_drv_btn"):
+            self.hw_drv_btn.setEnabled(True)
+            self.hw_drv_btn.setText("Reinstall ViGEmBus" if self._vigem_cached else "Install ViGEmBus")
+        if ok:
+            self.add_log("ok", msg)
+            audio.play_cue("ready", self.cfg.get("sound_cues", True))
+            # Hot-restart engine so virtual Xbox 360 controller comes online immediately without app restart
+            if self.proc and self.proc.is_alive():
+                self.stop_ev.set()
+                self.proc.join(2)
+            self.start_engine()
+        else:
+            self.add_log("warn", msg)
+            self.rd_drv_lbl.setText(msg)
+
+    def quick_sync_dolphin(self):
+        self.refresh_dolphin_list()
+        if not self.dol_cfgs:
+            self.goto("Profiles")
+            self.profiles_tabs.setCurrentIndex(1)
+            self.add_log("info", "Select your Slippi or Dolphin folder in Remap & Dolphin")
+            return
+        self.apply_dolphin()
+
+    def update_readiness(self):
+        if not hasattr(self, "ready_title"):
+            return
+        s = self.state
+        vigem_ok = bool(s[SI["vigem_ok"]]) or self._vigem_cached
+        conn = bool(s[SI["running"]] and s[SI["connected"]])
+        vslot = int(s[SI["vslot"]])
+
+        # Step 1: Driver
+        if self._drv_installing:
+            self.rd_drv_dot.setStyleSheet(f"color:{ACCENT}; font-size:8pt;")
+        elif vigem_ok:
+            self.rd_drv_dot.setStyleSheet(f"color:{OK}; font-size:8pt;")
+            self.rd_drv_lbl.setText(f"ViGEmBus ready · Virtual XInput/{vslot}" if vslot >= 0 else "ViGEmBus installed · Starting virtual pad")
+            self.rd_drv_btn.hide()
+        else:
+            self.rd_drv_dot.setStyleSheet(f"color:{GOLD}; font-size:8pt;")
+            self.rd_drv_lbl.setText("Not installed yet — Live Preview is active, click below to enable Slippi output")
+            self.rd_drv_btn.show()
+
+        # Step 2: Controller
+        pad_name = self.detected_pads[0]["name"] if self.detected_pads else f"XInput/{int(s[SI['slot']])}"
+        if conn:
+            mode = BAT_TYPES.get(int(s[SI["bat_type"]]), "connected")
+            self.rd_pad_dot.setStyleSheet(f"color:{OK}; font-size:8pt;")
+            self.rd_pad_lbl.setText(f"{pad_name} · {mode} · {int(s[SI['in_hz']])} Hz")
+            self.rd_pad_btn.hide()
+        else:
+            self.rd_pad_dot.setStyleSheet(f"color:{WARN}; font-size:8pt;")
+            self.rd_pad_lbl.setText("Plug in any XInput controller (8BitDo, Xbox, or XInput bridge)")
+            self.rd_pad_btn.show()
+
+        # Step 3: Dolphin
+        dol_path = self.dol_path()
+        port = self.dol_port.currentText() if hasattr(self, "dol_port") else "1"
+        dcode, dcur = dolphin.port_status(dol_path, port, vslot)
+        dol_ready = dcode == "ready"
+        if dol_ready:
+            self.rd_dol_dot.setStyleSheet(f"color:{OK}; font-size:8pt;")
+            self.rd_dol_lbl.setText(f"Port {port} points to XInput/{vslot}/Gamepad")
+            self.rd_dol_btn.hide()
+        elif dcode == "no_virtual_pad":
+            self.rd_dol_dot.setStyleSheet(f"color:{DIM}; font-size:8pt;")
+            self.rd_dol_lbl.setText("Install ViGEmBus first to assign the virtual slot")
+            self.rd_dol_btn.hide()
+        elif dcode == "missing_config":
+            self.rd_dol_dot.setStyleSheet(f"color:{GOLD}; font-size:8pt;")
+            self.rd_dol_lbl.setText("Slippi config not found yet — open Slippi once or browse folder")
+            self.rd_dol_btn.setText("Locate Dolphin")
+            self.rd_dol_btn.show()
+        else:
+            self.rd_dol_dot.setStyleSheet(f"color:{GOLD}; font-size:8pt;")
+            self.rd_dol_lbl.setText(f"Port {port} currently uses {dcur or 'none'} — sync to XInput/{vslot}")
+            self.rd_dol_btn.setText("Sync Dolphin")
+            self.rd_dol_btn.show()
+
+        all_ok = vigem_ok and conn and dol_ready
+        self.ready_body.setVisible(not all_ok)
+        if all_ok:
+            self.ready_title.setText("Ready for Slippi")
+            self.ready_summary.setText(f"{pad_name} → virtual XInput/{vslot} · Dolphin Port {port} synced")
+            self.ready_summary.setStyleSheet(f"color:{OK}; font-size:9pt; background:transparent;")
+            self.ready_title.parentWidget().updateGeometry()
+        else:
+            self.ready_title.setText("Setup checklist")
+            self.ready_summary.setText("Complete these steps once on a new PC — no Python or manual driver hunting needed")
+            self.ready_summary.setStyleSheet(f"color:{T.FG_SEC}; font-size:9pt; background:transparent;")
+            self.ready_title.parentWidget().updateGeometry()
+
+    # ---------- home ----------
+    def build_home(self):
+        w, lay, _ = self.page("Home", "Live status, one-click setup readiness, and recent Slippi sessions")
+        lay.addWidget(self.build_readiness())
+
+        grid = QGridLayout()
+        grid.setSpacing(12)
         self.home_cards = {}
         self.home_widgets, self.qa_widgets = [], []
-        for i, (key, title) in enumerate((("conn", "Controller"), ("profile", "Profile"),
-                                          ("snap", "Snapback fix"), ("rules", "Ruleset"))):
+        for i, (key, title) in enumerate((("conn", "Controller"), ("profile", "Active profile"),
+                                          ("snap", "Snapback filter"), ("rules", "Ruleset"))):
             f = QFrame(objectName="stat")
             fl = QVBoxLayout(f)
-            fl.setContentsMargins(14, 12, 14, 12)
-            fl.addWidget(label(title.upper(), "h2"))
+            fl.setContentsMargins(16, 14, 16, 14)
+            fl.setSpacing(4)
+            fl.addWidget(label(title, "section_cap"))
             big = label("–", "big")
-            sub = label("", "dim", True)
+            sub = label("", "muted", True)
             fl.addWidget(big)
             fl.addWidget(sub)
             grid.addWidget(f, i // 2, i % 2)
@@ -934,28 +673,34 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
             self.home_cards[key] = (big, sub)
         self.home_grid = grid
         lay.addLayout(grid)
+
         c, cl = card("Quick actions")
         g = QGridLayout()
         g.setSpacing(8)
-        acts = [("◎  Run setup wizard", self.open_wizard, "primary"),
-                ("⚙  Apply to Dolphin", lambda: (self.goto("Profiles"), self.profiles_tabs.setCurrentIndex(1), self.apply_dolphin()), None),
-                ("▶  Practice", lambda: self.goto("Practice"), None),
-                ("⇪  Export report", self.export_report, None),
-                ("◫  Toggle overlay", lambda: self.toggle_overlay(), None),
-                (None, None, None)]
-        for i, (t, cb, kind) in enumerate(acts):
-            b = button(t, cb, kind) if t else self.tourney_button()
+        acts = [
+            ("Run setup wizard", self.open_wizard, "primary", "setup"),
+            ("Apply to Dolphin", lambda: (self.goto("Profiles"), self.profiles_tabs.setCurrentIndex(1), self.apply_dolphin()), None, "gamepad"),
+            ("Practice", lambda: self.goto("Practice"), None, "practice"),
+            ("Toggle overlay", lambda: self.toggle_overlay(), None, "overlay"),
+            ("Export report", self.export_report, None, "export"),
+            (None, None, None, None),
+        ]
+        for i, (t, cb, kind, ic) in enumerate(acts):
+            b = button(t, cb, kind, ic) if t else self.tourney_button()
+            b.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
             self.qa_widgets.append(b)
             g.addWidget(b, i // 2, i % 2)
         self.qa_grid = g
         cl.addLayout(g)
         lay.addWidget(c)
+
         lay.addWidget(self.session_card())
+
         c, cl = card("Activity log")
         self.log = QListWidget()
         self.log.setWordWrap(True)
         self.log.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.log.setMinimumHeight(220)
+        self.log.setMinimumHeight(200)
         cl.addWidget(self.log)
         lay.addWidget(c)
         lay.addStretch()
@@ -963,38 +708,157 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
 
     def update_home(self):
         s = self.state
-        conn = s[SI["running"]] and s[SI["connected"]]
+        running = bool(s[SI["running"]])
+        conn = bool(running and s[SI["connected"]])
+        vigem = bool(s[SI["vigem_ok"]])
+
         big, sub = self.home_cards["conn"]
-        big.setText("Connected" if conn else ("Disconnected" if s[SI["running"]] else "Engine off"))
-        big.setStyleSheet(f"color:{OK if conn else WARN};")
-        sub.setText(f"{BAT_TYPES.get(int(s[SI['bat_type']]), '?') if conn else 'waiting for controller'} · virtual pad XInput/{int(s[SI['vslot']])} · "
-                    f"{int(s[SI['in_hz']])} reports/s")
+        if conn and vigem:
+            big.setText("Connected")
+            big.setStyleSheet(f"color:{OK};")
+        elif conn:
+            big.setText("Preview")
+            big.setStyleSheet(f"color:{GOLD};")
+        elif running:
+            big.setText("Waiting")
+            big.setStyleSheet(f"color:{WARN};")
+        else:
+            big.setText("Stopped")
+            big.setStyleSheet(f"color:{DIM};")
+        vtxt = f"virtual XInput/{int(s[SI['vslot']])}" if vigem else "preview mode"
+        sub.setText(f"{BAT_TYPES.get(int(s[SI['bat_type']]), 'idle') if conn else 'no controller'} · {vtxt} · {int(s[SI['in_hz']])} Hz")
+
         big, sub = self.home_cards["profile"]
         big.setText(self.active_char or "Default")
-        sub.setText("Back + D-pad ←/→ to switch" if self.chars.names() else "Create one in Profiles")
+        sub.setText("Back + D-pad ←/→ to cycle" if self.chars.names() else "Create per-character setups in Profiles")
+
         big, sub = self.home_cards["snap"]
         b, l = int(s[SI["blocked"]]), int(s[SI["leaks"]])
         on = self.S("filter_on") >= 0.5
         big.setText(f"{self.snap_level_name()}" if on else "Off")
         sub.setText(f"{b} blocked · {l} leaked" + (f" ({100 * l / b:.1f}%)" if b else ""))
+
         big, sub = self.home_cards["rules"]
         bad = sum(st == legality.BAD for st, _, _ in getattr(self, "_legal_key", ()) or ())
-        big.setText("OK" if not bad else f"{bad} issue{'s' * (bad != 1)}")
+        big.setText("Legal" if not bad else f"{bad} issue{'s' * (bad != 1)}")
         big.setStyleSheet(f"color:{OK if not bad else WARN};")
-        sub.setText("Community ruleset drafts · click badge for details")
+        sub.setText("2024 proposal & Conch drafts")
 
-    # ----- tuning (beginner quick card + advanced groups)
+        self.update_readiness()
+
+    # ---------- hardware & driver tab (Setup -> Controller & driver) ----------
+    def build_hardware(self):
+        w, lay, _ = self.page(
+            "Controller & driver",
+            "Auto-detects connected XInput hardware, applies starting presets, and manages the virtual controller driver"
+        )
+        c, cl = card("Connected hardware", "Starting presets dial in snapback, center deadzone, reach, and GameCube octagon gate per controller family")
+        self.hw_detected_lbl = label("Scanning connected HID gamepads…", "dim", True)
+        cl.addWidget(self.hw_detected_lbl)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.hw_preset_cb = QComboBox()
+        self.hw_preset_cb.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        for name in controllers.CONTROLLER_PRESETS:
+            self.hw_preset_cb.addItem(name)
+        self.hw_preset_cb.currentTextChanged.connect(self._update_hw_preset_note)
+        row.addWidget(self.hw_preset_cb, 1)
+        row.addWidget(button("Apply preset", self.apply_controller_preset, "primary"))
+        cl.addLayout(row)
+        self.hw_preset_note = label("", "muted", True)
+        cl.addWidget(self.hw_preset_note)
+        self._update_hw_preset_note(self.hw_preset_cb.currentText())
+        lay.addWidget(c)
+
+        c, cl = card("Virtual controller driver (ViGEmBus)",
+                     "Creates a virtual Xbox 360 pad so Slippi Dolphin receives filtered, notch-shaped Melee coordinates")
+        self.hw_drv_lbl = label("", "dim", True)
+        cl.addWidget(self.hw_drv_lbl)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.hw_drv_btn = button("Install ViGEmBus", self.start_vigem_install, "primary", "download")
+        row.addWidget(self.hw_drv_btn)
+        row.addWidget(button("Release page", lambda: webbrowser.open(driver.VIGEM_RELEASES_PAGE)))
+        cl.addLayout(row)
+        lay.addWidget(c)
+
+        c, cl = card("Double-input protection (HidHide & Dolphin port)",
+                     "Prevents Slippi Dolphin from reading both your physical pad and the virtual pad at once")
+        self.hw_hid_lbl = label("", "dim", True)
+        cl.addWidget(self.hw_hid_lbl)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addWidget(button("HidHide releases", lambda: webbrowser.open(driver.HIDHIDE_RELEASES_PAGE)))
+        row.addWidget(button("Remap && Dolphin", lambda: (self.goto("Profiles"), self.profiles_tabs.setCurrentIndex(1))))
+        cl.addLayout(row)
+        lay.addWidget(c)
+        lay.addStretch()
+        self.refresh_hardware_info()
+        return w
+
+    def _update_hw_preset_note(self, name):
+        info = controllers.CONTROLLER_PRESETS.get(name)
+        if info and hasattr(self, "hw_preset_note"):
+            self.hw_preset_note.setText(info["note"])
+
+    def apply_controller_preset(self):
+        if not self.guard_unlocked("apply a controller preset"):
+            return
+        name = self.hw_preset_cb.currentText()
+        info = controllers.CONTROLLER_PRESETS.get(name)
+        if not info:
+            return
+        self.push_undo()
+        for k, v in info["settings"].items():
+            self.set(k, v)
+        self.sync_ui()
+        self.add_log("change", f"Controller preset applied: {name}")
+
+    def refresh_hardware_info(self):
+        self.detected_pads = controllers.detect_connected_controllers()
+        self._vigem_cached = driver.vigem_installed()
+        self._hidhide_cached = driver.hidhide_installed()
+        if hasattr(self, "hw_detected_lbl"):
+            if self.detected_pads:
+                names = ", ".join(f"{p['name']} (recommended: {p['preset']})" for p in self.detected_pads)
+                self.hw_detected_lbl.setText(f"Detected: {names}")
+                rec_preset = self.detected_pads[0]["preset"]
+                idx = self.hw_preset_cb.findText(rec_preset)
+                if idx >= 0 and not self.cfg.get("hw_preset_picked"):
+                    self.hw_preset_cb.setCurrentIndex(idx)
+            else:
+                self.hw_detected_lbl.setText("No USB/HID gamepad detected yet — plug in your controller or choose a preset manually")
+        if hasattr(self, "hw_drv_lbl") and not self._drv_installing:
+            if self._vigem_cached:
+                self.hw_drv_lbl.setText(f"ViGEmBus driver is installed (target v{driver.VIGEM_VERSION})")
+                self.hw_drv_btn.setText("Reinstall ViGEmBus")
+            else:
+                self.hw_drv_lbl.setText("ViGEmBus is not installed — click Install ViGEmBus for automatic verified download and setup")
+                self.hw_drv_btn.setText("Install ViGEmBus")
+        if hasattr(self, "hw_hid_lbl"):
+            lvl, head, detail = controllers.double_input_status(int(self.state[SI["vslot"]]), self._hidhide_cached)
+            col = OK if lvl == "ok" else (GOLD if lvl == "warn" else T.FG_SEC)
+            self.hw_hid_lbl.setText(f"<span style='color:{col}; font-weight:600'>{head}</span><br>{detail}")
+
+    # ---------- tuning ----------
     SNAP_LEVELS = {"Off": None, "Light": (70, 0.60, 45), "Normal": (100, 0.70, 55), "Strong": (140, 0.80, 65)}
     SHIELD_LEVELS = {"Light": 0.70, "Normal": 0.85, "Hard": 0.95}
 
     def build_tuning(self):
-        w, lay, head = self.page("Tuning", "Changes apply instantly. Ctrl+Z undoes, double-click a slider resets it.")
-        head.addWidget(button("↶  Undo", self.undo))
-        c, cl = card("Quick setup")
+        w, lay, head = self.page("Tuning", "Changes apply live — hover any control for Melee unit explanations; double-click a slider to reset")
+        head.addWidget(keycap("Ctrl+Z"))
+        head.addWidget(button("Undo", self.undo, icon_name="undo"))
+        head.addWidget(self.lock_button())
+
+        c, cl = card("Quick tuning", "Goal-oriented Melee presets — switch to Pro in the top bar for every 1/80 unit slider")
         self.quick = {}
 
-        def segrow(title, key, options, cb):
-            cl.addWidget(label(title))
+        def segrow(title, key, options, cb, tip_key=None, cols=3):
+            lbl = label(title, "section_cap")
+            if tip_key and tip_key in T.GLOSSARY:
+                lbl.setToolTip(T.GLOSSARY[tip_key])
+            cl.addWidget(lbl)
             row = QGridLayout()
             row.setSpacing(6)
             grp = QButtonGroup(self)
@@ -1003,26 +867,25 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
                 b.setObjectName("seg")
                 b.setCheckable(True)
                 b.setCursor(Qt.PointingHandCursor)
+                if tip_key and tip_key in T.GLOSSARY:
+                    b.setToolTip(T.GLOSSARY[tip_key])
                 grp.addButton(b, i)
                 b.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-                row.addWidget(b, i // 3, i % 3)
+                row.addWidget(b, i // cols, i % cols)
             grp.idClicked.connect(lambda i, options=options: cb(options[i]))
             cl.addLayout(row)
             self.quick[key] = (grp, options)
 
-        segrow("Snapback fix", "snap", list(self.SNAP_LEVELS), self.set_snap_level)
+        segrow("Snapback protection", "snap", list(self.SNAP_LEVELS), self.set_snap_level, "filter_on", cols=4)
         segrow("Stick gate", "gate", ["Circle", "GC octagon", "Square"],
-               lambda o: (self.push_undo(), self.set("gate_mode", ["Circle", "GC octagon", "Square"].index(o)),
-                          self.sync_ui()))
-        segrow("Notches", "notch", PRESET_CYCLE, self.apply_notch_preset)
-        segrow("Shield press point", "shield", list(self.SHIELD_LEVELS),
-               lambda o: (self.push_undo(), self.set("trig_full", self.SHIELD_LEVELS[o]), self.sync_ui()))
-        segrow("Laser assist (Falco / Fox)", "laser", ["Off", "On"], lambda o: self.set_laser(o == "On"))
-        cl.addWidget(label("B shoots a laser even with the stick pushed sideways, and turnaround lasers still "
-                           "work. For side B: hold the stick fully for 0.3 s first, or hold LB and press B. "
-                           "In game: Back + D-pad up. Not tournament legal.", "dim", True))
-        cl.addWidget(label("Not sure? Run the setup wizard: it measures your stick and picks these for you.",
-                           "dim", True))
+               lambda o: self._quick_set("gate_mode", ["Circle", "GC octagon", "Square"].index(o)), "gate_mode", cols=3)
+        segrow("Melee virtual notches", "notch", PRESET_CYCLE, self.apply_notch_preset, "notch_on", cols=3)
+        segrow("Shield trigger feel", "shield", list(self.SHIELD_LEVELS),
+               lambda o: self._quick_set("trig_full", self.SHIELD_LEVELS[o]), "trig_full", cols=3)
+        segrow("Laser assist (Falco / Fox · not tournament legal)", "laser", ["Off", "On"],
+               lambda o: self.set_laser(o == "On"), "laser_on", cols=2)
+        cl.addWidget(label("Laser assist keeps |X| below 48u (0.60) for 50 ms around B so neutral lasers fire cleanly. "
+                           "Hold full sideways for 0.3 s or hold LB + B for side B.", "muted", True))
         lay.addWidget(c)
         lay.addWidget(self.notch_card())
         lay.addWidget(self.advice_card())
@@ -1030,6 +893,18 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
         lay.addWidget(self.adv_box)
         lay.addStretch()
         return w
+
+    def _quick_set(self, key, val):
+        if not self.guard_unlocked("change tuning presets"):
+            self.sync_ui()
+            return
+        if self.tourney_on() and key == "gate_mode" and val != 1:
+            self.add_log("info", "Gate stays on GC octagon while Tournament mode is active")
+            self.sync_ui()
+            return
+        self.push_undo()
+        self.set(key, val)
+        self.sync_ui()
 
     def snap_level_name(self):
         cur = (self.S("window_ms"), self.S("intent"), self.S("fast_ms"))
@@ -1041,6 +916,9 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
         return "Custom"
 
     def set_snap_level(self, name):
+        if not self.guard_unlocked("change snapback level"):
+            self.sync_ui()
+            return
         self.push_undo()
         v = self.SNAP_LEVELS[name]
         if v is None:
@@ -1050,11 +928,14 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
             for k, x in zip(("window_ms", "intent", "fast_ms"), v):
                 self.set(k, x)
         self.sync_ui()
-        self.add_log("change", f"Snapback fix: {name}")
+        self.add_log("change", f"Snapback protection: {name}")
 
     def set_laser(self, on):
+        if not self.guard_unlocked("toggle laser assist"):
+            self.sync_ui()
+            return
         if on and self.tourney_on():
-            self.add_log("info", "Laser assist stays off in tournament mode.")
+            self.add_log("info", "Laser assist stays off while Tournament mode is active")
             on = False
         self.push_undo()
         self.set("laser_on", int(on))
@@ -1063,11 +944,13 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
     def sync_quick(self):
         if not hasattr(self, "quick"):
             return
-        sel = {"snap": self.snap_level_name(),
-               "laser": "On" if self.S("laser_on") >= 0.5 else "Off",
-               "gate": ["Circle", "GC octagon", "Square"][int(self.S("gate_mode"))],
-               "notch": self.current_preset_name() if self.S("notch_on") >= 0.5 else "Off",
-               "shield": next((n for n, v in self.SHIELD_LEVELS.items() if abs(v - self.S("trig_full")) < 1e-6), None)}
+        sel = {
+            "snap": self.snap_level_name(),
+            "laser": "On" if self.S("laser_on") >= 0.5 else "Off",
+            "gate": ["Circle", "GC octagon", "Square"][int(self.S("gate_mode"))],
+            "notch": self.current_preset_name() if self.S("notch_on") >= 0.5 else "Off",
+            "shield": next((n for n, v in self.SHIELD_LEVELS.items() if abs(v - self.S("trig_full")) < 1e-6), None),
+        }
         for key, (grp, options) in self.quick.items():
             grp.setExclusive(False)
             for i, o in enumerate(options):
@@ -1085,6 +968,8 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
             self.save_appcfg()
 
     def open_wizard(self):
+        if not self.guard_unlocked("run the setup wizard"):
+            return
         from .wizard import SetupWizard
         SetupWizard(self).exec()
 
@@ -1098,10 +983,12 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
 
     def page(self, title, subtitle=None):
         w = QWidget(objectName="panel")
+        w.setMinimumWidth(0)
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(12, 12, 12, 12)
-        lay.setSpacing(10)
+        lay.setContentsMargins(20, 16, 16, 16)
+        lay.setSpacing(12)
         head = QHBoxLayout()
+        head.setSpacing(8)
         head.addWidget(label(title, "h1"))
         head.addStretch()
         lay.addLayout(head)
@@ -1109,16 +996,16 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
             lay.addWidget(label(subtitle, "dim", True))
         return w, lay, head
 
-    # ----- settings tab
+    # ----- Pro mode grouped settings -----
     def build_settings(self):
-        w, lay, head = self.page("Advanced", "Every setting, grouped. Hover the group titles for what they do.")
-        lay.setContentsMargins(0, 6, 0, 0)
+        w, lay, _ = self.page("Pro parameters", "Exact Melee coordinates (1 unit = 1/80), timing windows (ms), and angles (deg)")
+        lay.setContentsMargins(0, 8, 0, 0)
         for title, keys in GROUPS:
             c, cl = card(title)
             for k in keys:
                 self.build_setting(cl, k)
             lay.addWidget(c)
-        c, cl = card("Export report")
+        c, cl = card("Diagnostic report")
         self.exp = {}
         for key, txt, on in (("log", "Full event log (this session)", True),
                              ("changes", "Setting change history", True),
@@ -1130,24 +1017,23 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
             cb.setChecked(on)
             cl.addWidget(cb)
             self.exp[key] = cb
-        cl.addWidget(button("⇪  Export report", self.export_report, "primary"))
+        cl.addWidget(button("Export report", self.export_report, "primary", "export"))
         lay.addWidget(c)
         row = QHBoxLayout()
-        row.addWidget(button("💾  Save", self.save_profile, "primary"))
-        row.addWidget(button("Load", lambda: self.load_profile(apply_ui=True)))
-        row.addWidget(button("Defaults", self.reset_default))
+        row.setSpacing(8)
+        row.addWidget(button("Save profile", self.save_profile, "primary"))
+        row.addWidget(button("Reload saved", lambda: self.load_profile(apply_ui=True)))
+        row.addWidget(button("Reset defaults", self.reset_default))
         lay.addLayout(row)
-        lay.addWidget(label("Tip: in Slippi Dolphin select the virtual controller (XInput/N in the status bar). "
-                            "The Dolphin tab sets everything for you.", "dim", True))
         lay.addStretch()
         return w
 
     def build_setting(self, lay, k):
         if k == "_hotkey_help":
-            lay.addWidget(label("Choose what each combination does in Profiles → Remap & Dolphin.", "dim", True))
+            lay.addWidget(label("Customize bindings in Profiles → Remap & Dolphin", "muted", True))
             return
         if k == "_presets":
-            lay.addWidget(label("Presets: click to apply, then fine-tune below", "dim"))
+            lay.addWidget(label("Presets — click to load, then fine-tune below", "muted"))
             grid = QGridLayout()
             grid.setSpacing(6)
             for i, nm in enumerate(list(NOTCH_PRESETS) + ["Off"]):
@@ -1155,123 +1041,164 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
             lay.addLayout(grid)
             return
         d, lo, hi, text = SETTINGS[k]
+        tip = T.GLOSSARY.get(k, "")
         i = SKEYS.index(k)
         if k == "gate_mode":
             row = QHBoxLayout()
+            row.setSpacing(6)
             self.gate_group = QButtonGroup(self)
             for gi, gn in enumerate(GATE_NAMES):
                 b = QPushButton(gn.replace("GameCube ", "GC "))
                 b.setObjectName("seg")
                 b.setCheckable(True)
                 b.setCursor(Qt.PointingHandCursor)
+                if tip:
+                    b.setToolTip(tip)
                 self.gate_group.addButton(b, gi)
                 row.addWidget(b)
             self.gate_group.button(int(self.settings[i])).setChecked(True)
-            self.gate_group.idClicked.connect(lambda gi: (self.push_undo(), self.set(k, gi)))
+            self.gate_group.idClicked.connect(lambda gi: self._quick_set(k, gi))
             lay.addLayout(row)
             return
         if lo == 0 and hi == 1 and isinstance(d, int):
             cb = WrapCheck(text)
+            if tip:
+                cb.setToolTip(tip)
             cb.setChecked(self.settings[i] >= 0.5)
             cb.clicked.connect(lambda on, k=k: self.on_toggle(k, on))
             lay.addWidget(cb)
             self.checks[k] = cb
             return
         row = QHBoxLayout()
-        row.addWidget(label(text))
+        lbl = label(text)
+        if tip:
+            lbl.setToolTip(tip)
+        row.addWidget(lbl)
         row.addStretch()
         val = label("", "val")
         row.addWidget(val)
         lay.addLayout(row)
         st = step_of(k)
         sl = ValueSlider(Qt.Horizontal)
+        if tip:
+            sl.setToolTip(tip)
         sl.setRange(0, round((hi - lo) / st))
         sl.setValue(round((self.settings[i] - lo) / st))
-        sl.valueChanged.connect(lambda n, k=k, lo=lo, st=st: self.set(k, lo + n * st))
+        sl.valueChanged.connect(lambda n, k=k, lo=lo, st=st: self._on_slider(k, lo + n * st))
         sl.pressedBefore.connect(self.push_undo)
         sl.doubleClicked.connect(lambda k=k: self.reset_one(k))
         lay.addWidget(sl)
         self.sliders[k], self.vals[k] = sl, val
         val.setText(fmt(k, self.settings[i]))
 
-    # ----- profiles tab
+    def _on_slider(self, k, v):
+        if self.tourney_on() and k in ("snap_deg", "csnap_deg") and v > legality.SAFE_SNAP_DEG:
+            v = math.floor(legality.SAFE_SNAP_DEG)
+            self.set(k, v)
+            self.sync_ui()
+            return
+        self.set(k, v)
+
+    # ---------- profiles tab ----------
     def build_profiles(self):
-        w, lay, _ = self.page("Character profiles",
-                              "One settings set per character. In game: hold Back/Select and tap "
-                              "D-pad left/right to switch.")
-        cb = WrapCheck("Switch automatically to the character I pick in Slippi (if it has a profile)")
+        w, lay, _ = self.page("Character profiles", "Keep separate settings per character — hold Back + D-pad ←/→ in game to cycle")
+        cb = WrapCheck("Switch automatically to the character I pick in Slippi (when a profile exists)")
         cb.setChecked(self.cfg.get("auto_char", True))
         cb.clicked.connect(lambda on: (self.cfg.__setitem__("auto_char", on), self.save_appcfg()))
         lay.addWidget(cb)
-        c, cl = card("New profile")
+
+        c, cl = card("New profile", "Starts from your current settings with that character's jumpsquat frames and starter notches")
         row = QHBoxLayout()
+        row.setSpacing(8)
         self.char_pick = QComboBox()
         self.char_pick.addItems(sorted(JUMPSQUAT))
         row.addWidget(self.char_pick, 1)
         row.addWidget(button("Create from current", self.create_char, "primary"))
         cl.addLayout(row)
-        cl.addWidget(label("New profiles start from your current settings with the character's jumpsquat "
-                           "and suggested notches.", "dim", True))
         lay.addWidget(c)
+
         c, cl = card("Saved profiles")
         self.char_list = QListWidget()
-        self.char_list.setMinimumHeight(220)
+        self.char_list.setMinimumHeight(200)
         self.char_list.itemDoubleClicked.connect(lambda it: self.activate_char(it.text()))
         cl.addWidget(self.char_list)
         row = QHBoxLayout()
+        row.setSpacing(8)
         row.addWidget(button("Activate", lambda: self.char_list.currentItem() and
                              self.activate_char(self.char_list.currentItem().text()), "primary"))
         row.addWidget(button("Save current into it", self.overwrite_char))
         row.addWidget(button("Delete", self.delete_char, "danger"))
         cl.addLayout(row)
         lay.addWidget(c)
-        c, cl = card("Share")
-        cl.addWidget(label("Send your setup to a friend as a file or a short code. Importing applies it to your "
-                           "current settings (Ctrl+Z to undo).", "dim", True))
+
+        c, cl = card("Share profile", "Send your setup as a file or compact MT1 code — importing can be undone with Ctrl+Z")
         grid = QGridLayout()
-        grid.addWidget(button("Export file…", self.share_export_file), 0, 0)
-        grid.addWidget(button("Import file…", self.share_import_file), 0, 1)
+        grid.setSpacing(8)
+        grid.addWidget(button("Export file", self.share_export_file, icon_name="export"), 0, 0)
+        grid.addWidget(button("Import file", self.share_import_file, icon_name="download"), 0, 1)
         grid.addWidget(button("Copy share code", self.share_copy_code, "primary"), 1, 0)
-        grid.addWidget(button("Paste share code…", self.share_paste_code), 1, 1)
+        grid.addWidget(button("Paste share code", self.share_paste_code), 1, 1)
         cl.addLayout(grid)
         lay.addWidget(c)
         lay.addStretch()
         self.refresh_chars()
         return w
 
-    # ----- trainer tab
+    # ---------- trainer tab ----------
     def build_trainer(self):
-        w, lay, head = self.page("Input trainer",
-                                 "Reads this app's output once per Melee frame and grades your inputs. "
-                                 "Press Start practice first: nothing is counted otherwise, so matches "
-                                 "stay out of your stats.")
-        self.practice_btn = button("Start practice", self.trainer_toggle)
+        w, lay, head = self.page(
+            "Input trainer",
+            "Grades this app's output at 60 Hz (one Melee frame). Press Start practice so real matches stay out of your stats."
+        )
+        self.practice_btn = button("Start practice", self.trainer_toggle, "primary", "play")
         head.addWidget(self.practice_btn)
         head.addWidget(button("Reset", self.trainer_reset))
+
+        # Daily practice targets card
+        tc, tcl = card("Daily practice targets", "Clean successes today (saved + live session)")
+        self.target_ui = {}
+        tgrid = QGridLayout()
+        tgrid.setSpacing(8)
+        goals = self.daily_targets()
+        for idx, (dname, goal) in enumerate(goals.items()):
+            box = QFrame(objectName="step_tile")
+            bl = QVBoxLayout(box)
+            bl.setContentsMargins(10, 8, 10, 8)
+            bl.setSpacing(4)
+            r = QHBoxLayout()
+            r.addWidget(label(dname, "section_cap"))
+            r.addStretch()
+            cnt = label(f"0 / {goal}", "muted")
+            cnt.setStyleSheet(f"font-family:'Cascadia Mono','Consolas',monospace; font-size:8.5pt; color:{T.FG_SEC};")
+            r.addWidget(cnt)
+            bl.addLayout(r)
+            bar = QProgressBar()
+            bar.setRange(0, goal)
+            bar.setValue(0)
+            bar.setTextVisible(False)
+            bar.setFixedHeight(6)
+            bl.addWidget(bar)
+            tgrid.addWidget(box, idx // 2, idx % 2)
+            self.target_ui[dname] = (cnt, bar)
+        for c_i in range(2):
+            tgrid.setColumnStretch(c_i, 1)
+        tcl.addLayout(tgrid)
+        lay.addWidget(tc)
+
         self.drill_ui = {}
-        for name, hint in (("Wavedash", "Trigger press with the stick down-sideways. Y must be past the "
-                                        "deadzone (23u) or the airdodge goes flat."),
-                           ("Shield drop", "Hold shield, push down. First frame past -53u must stay at or "
-                                           "above -55u (vanilla window)."),
-                           ("Tilt / smash", "From neutral: reaching 0.8 within 2 frames = smash, otherwise tilt. "
-                                            "Pick a drill target to get a success rate."),
-                           ("Dashback", "Dash one way, then the other. No frame may sit in the opposite "
-                                        "tilt zone on the way."),
-                           ("Pivot laser", "Dash, turn the stick the other way, jump, then B. Counts a side B or a "
-                                           "B pressed during jumpsquat as a miss."),
-                           ("Firefox angle", "Press Show target, hold the stick at that angle on the rim until it "
-                                             "is graded (3° tolerance), then let go for the next one.")):
-            c, cl = card(name)
-            cl.addWidget(label(hint, "dim", True))
+        for name in DRILL_ORDER:
+            hint = DRILL_HINTS[name]
+            c, cl = card(name, hint)
             row = QHBoxLayout()
-            rate = label("–")
-            rate.setStyleSheet("font-size:20pt; font-weight:800; color:white;")
+            row.setSpacing(12)
+            rate = label("–", "mono_big")
+            rate.setMinimumWidth(68)
             row.addWidget(rate)
-            info = label("", wrap=True)
+            info = label("", "dim", True)
             row.addWidget(info, 1)
             cl.addLayout(row)
             dots = label("")
-            dots.setStyleSheet("font-size:12pt; letter-spacing:2px;")
+            dots.setStyleSheet("font-size:11pt; letter-spacing:2px;")
             cl.addWidget(dots)
             if name == "Firefox angle":
                 self.ff_btn = button("Show target", self.ff_toggle)
@@ -1284,77 +1211,99 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
                     self.ts_group.addButton(rb, i)
                     r.addWidget(rb)
                 self.ts_group.button(0).setChecked(True)
-                self.ts_group.idClicked.connect(lambda i: setattr(self.trainer, "want_smash",
-                                                                  [None, False, True][i]))
+                self.ts_group.idClicked.connect(lambda i: setattr(self.trainer, "want_smash", [None, False, True][i]))
                 cl.addLayout(r)
             lay.addWidget(c)
             self.drill_ui[name] = (rate, info, dots)
-        c, cl = card("Progress (success rate per day)")
+
+        c, cl = card("Daily progress", "Success rate per day across drills")
         self.hist_chart = HistoryChart()
         cl.addWidget(self.hist_chart)
         legend = QGridLayout()
+        legend.setSpacing(4)
         for li, (n, col) in enumerate(HistoryChart.COLORS.items()):
             l = QLabel(f"● {n}")
-            l.setStyleSheet(f"color:{col}; font-size:9pt;")
-            legend.addWidget(l, li // 3, li % 3)
+            l.setStyleSheet(f"color:{col}; font-size:8.5pt;")
+            legend.addWidget(l, li // 4, li % 4)
         cl.addLayout(legend)
         lay.addWidget(c)
         self.refresh_history_chart()
+        self.update_daily_targets()
         lay.addStretch()
         return w
 
-    # ----- calibration tab
+    def daily_targets(self):
+        saved = self.cfg.get("daily_targets")
+        if isinstance(saved, dict) and saved:
+            return {k: int(v) for k, v in saved.items() if k in DEFAULT_TARGETS}
+        return dict(DEFAULT_TARGETS)
+
+    def update_daily_targets(self):
+        if not hasattr(self, "target_ui"):
+            return
+        rows = self.history.target_progress(time.strftime("%Y-%m-%d"), self.daily_targets(), self.trainer)
+        for r in rows:
+            pair = self.target_ui.get(r["name"])
+            if not pair:
+                continue
+            cnt, bar = pair
+            cnt.setText(f"{r['ok']} / {r['goal']}")
+            cnt.setStyleSheet(f"font-family:'Cascadia Mono','Consolas',monospace; font-size:8.5pt; "
+                              f"color:{OK if r['met'] else T.FG_SEC};")
+            bar.setMaximum(r["goal"])
+            bar.setValue(min(r["goal"], r["ok"]))
+
+    # ---------- calibration tab ----------
     def build_calibration(self):
         w, lay, _ = self.page("Stick calibration",
-                              "Measures your physical stick (raw values) and suggests center deadzone "
-                              "and full-reach radius.")
-        c, cl = card("Step 1 · Center")
-        cl.addWidget(label("Let go of the main stick completely, then press Start. Takes 2 seconds.", "dim", True))
+                              "Measures your raw physical stick to compute ideal center deadzone, outer reach, and snapback margins")
+        c, cl = card("Step 1 · Resting center", "Let go of the main stick completely, then click Start (2 seconds)")
         cl.addWidget(button("Start center test", lambda: self.calib_start("center", 2.0), "primary"))
-        self.cal_center = label("", wrap=True)
+        self.cal_center = label("", "dim", True)
         cl.addWidget(self.cal_center)
         lay.addWidget(c)
-        c, cl = card("Step 2 · Spin")
-        cl.addWidget(label("Press Start, then roll the main stick along the rim slowly for 6 seconds "
-                           "(3+ full laps, both directions).", "dim", True))
+
+        c, cl = card("Step 2 · Outer spin", "Click Start, then roll the main stick slowly around the outer rim for 6 seconds (3+ full laps)")
         cl.addWidget(button("Start spin test", lambda: self.calib_start("spin", 6.0), "primary"))
         self.polar = PolarView()
         cl.addWidget(self.polar)
-        self.cal_spin = label("", wrap=True)
+        self.cal_spin = label("", "dim", True)
         cl.addWidget(self.cal_spin)
         lay.addWidget(c)
-        c, cl = card("Step 3 · Snapback tuner")
-        cl.addWidget(label("Press Start, then 20 times: push the main stick fully in any direction and let go "
-                           "(let it snap back by itself). Wait about half a second between releases.", "dim", True))
+
+        c, cl = card("Step 3 · Snapback tuner",
+                     "Click Start, then 20 times: push the main stick fully in any direction and let it snap back on its own")
         cl.addWidget(button("Start snapback test", self.tuner_start, "primary"))
-        self.tune_lbl = label("", wrap=True)
+        self.tune_lbl = label("", "dim", True)
         cl.addWidget(self.tune_lbl)
         lay.addWidget(c)
-        self.cal_apply = button("Apply suggested values", self.calib_apply, "primary")
+
+        self.cal_apply = button("Apply measured values", self.calib_apply, "primary")
         self.cal_apply.setEnabled(False)
         lay.addWidget(self.cal_apply)
         self.cal_result = {}
         lay.addStretch()
         return w
 
-    # ----- remap tab
+    # ---------- remap & dolphin tab ----------
     def build_remap(self):
-        w, lay, head = self.page("Remap & Dolphin", "Left: GameCube button in the game. Right: the button you "
-                                                       "press on your controller. Changes work right away; Apply also "
-                                                       "saves them and sets up Dolphin.")
+        w, lay, head = self.page("Remap & Dolphin",
+                                 "Left: GameCube button Melee sees. Right: physical button you press. Apply saves and syncs Dolphin.")
         self.remap_choices = [("(none)", -1)] + [("RB" if n.startswith("RB") else n, b) for n, b in BITS.items()]
         head.addWidget(button("Reset", self.reset_remap))
-        head.addWidget(button("✔  Apply", self.apply_dolphin, "primary"))
-        self.remap_status = label("", wrap=True)
+        head.addWidget(button("Apply", self.apply_dolphin, "primary", "check"))
+        self.remap_status = label("", "dim", True)
         lay.addWidget(self.remap_status)
+
         self.combos = {}
         c, cl = card("Buttons")
         grid = QGridLayout()
+        grid.setSpacing(6)
         rows = [(bit, name) for name, bit in GC_FACE.items()] + [
             (BITS["RB (Z)"], "Z"), (BITS["Start"], "Start"),
-            (LT_FULL, "L full press (besides the trigger)"), (RT_FULL, "R full press (besides the trigger)"),
+            (LT_FULL, "L full press (extra button)"), (RT_FULL, "R full press (extra button)"),
             (BITS["D-Up"], "D-Up"), (BITS["D-Down"], "D-Down"), (BITS["D-Left"], "D-Left"),
-            (BITS["D-Right"], "D-Right"), (BITS["LB"], "Walk modifier (if enabled below)")]
+            (BITS["D-Right"], "D-Right"), (BITS["LB"], "Walk modifier (when enabled below)")]
         for r, (slot, name) in enumerate(rows):
             grid.addWidget(label(name), r, 0)
             cb = QComboBox()
@@ -1367,15 +1316,15 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
             self.combos[slot] = cb
         cl.addLayout(grid)
         lay.addWidget(c)
+
         lay.addWidget(self.light_shield_card())
         lay.addWidget(self.hotkey_card())
         self.add_dolphin_cards(lay)
-        c, cl = card("Macros")
+
+        c, cl = card("Macros", "Banned in tournaments and ranked — enable in Tuning → Pro parameters → Macros")
         self.adv_only = getattr(self, "adv_only", []) + [c]
-        warn = label("Banned in tournaments and ranked. Enable in Tuning → Macros.", wrap=True)
-        warn.setStyleSheet(f"color:{WARN}; font-weight:700;")
-        cl.addWidget(warn)
         grid = QGridLayout()
+        grid.setSpacing(6)
         for r, (slot, name) in enumerate(((MACRO_SH, "Short hop"), (MACRO_WD, "Wavedash (aim with stick)"))):
             grid.addWidget(label(name), r, 0)
             cb = QComboBox()
@@ -1384,30 +1333,58 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
             cb.activated.connect(lambda _i, slot=slot, cb=cb: self.set_remap(slot, cb.currentData()))
             grid.addWidget(cb, r, 1)
             self.combos[slot] = cb
+        grid.setColumnStretch(1, 1)
         cl.addLayout(grid)
-        cl.addWidget(label("Jumpsquat: Fox 3, Falco 5, Marth 4, Sheik 3, Puff 5, Peach 5, Falcon 4. "
-                           "Character profiles set it automatically.", "dim", True))
+        cl.addWidget(label("Jumpsquat frames: Fox/Sheik 3 · Marth/Falcon 4 · Falco/Puff/Peach 5 (auto-set by character profiles)",
+                           "muted", True))
         lay.addWidget(c)
         lay.addStretch()
         self.sync_remap()
         return w
 
-    # ----- dolphin section of the remap tab
+    def refresh_dolphin_list(self):
+        self.dol_cfgs = dolphin.found_configs(self.cfg.get("custom_dolphin_dir"))
+        if hasattr(self, "dol_target"):
+            cur = self.dol_target.currentText()
+            self.dol_target.clear()
+            self.dol_target.addItems([n for n, _ in self.dol_cfgs] or ["(Dolphin config not found)"])
+            idx = self.dol_target.findText(cur)
+            if idx >= 0:
+                self.dol_target.setCurrentIndex(idx)
+
+    def browse_dolphin_folder(self):
+        d = QFileDialog.getExistingDirectory(self, "Select Slippi or Dolphin folder")
+        if not d:
+            return
+        found = dolphin.find_config_in_dir(d)
+        if not found:
+            self.dol_msg("Could not locate GCPadNew.ini or User/Config inside that folder", WARN)
+            return
+        self.cfg["custom_dolphin_dir"] = d
+        self.save_appcfg()
+        self.refresh_dolphin_list()
+        self.dol_msg(f"Found Dolphin config: {found}", OK)
+
     def add_dolphin_cards(self, lay):
-        c, cl = card("Slippi Dolphin")
-        self.dol_cfgs = dolphin.found_configs()
+        c, cl = card("Slippi Dolphin target")
         grid = QGridLayout()
+        grid.setSpacing(8)
         grid.addWidget(label("Config"), 0, 0)
         self.dol_target = QComboBox()
-        self.dol_target.addItems([n for n, _ in self.dol_cfgs] or ["(Dolphin config not found)"])
         grid.addWidget(self.dol_target, 0, 1)
+        grid.addWidget(button("Browse folder", self.browse_dolphin_folder), 0, 2)
         grid.addWidget(label("Port"), 1, 0)
         self.dol_port = QComboBox()
         self.dol_port.addItems(["1", "2", "3", "4"])
         grid.addWidget(self.dol_port, 1, 1)
+        grid.addWidget(button("Refresh", self.refresh_dolphin_list), 1, 2)
+        grid.setColumnStretch(1, 1)
         cl.addLayout(grid)
+        self.refresh_dolphin_list()
         lay.addWidget(c)
-        c, cl = card("Values")
+
+        c, cl = card("Dolphin calibration values",
+                     "Dead zone is always 0 (Melee Tuner handles it). Radius 63 maps 1.00 directly to Melee's full 80 units.")
         self.dol_sl = {}
         for key, text, lo, hi, d in (("radius", "Main stick radius", 50, 100, dolphin.IDEAL_RADIUS),
                                      ("c_radius", "C-stick radius", 50, 100, dolphin.IDEAL_RADIUS),
@@ -1424,93 +1401,96 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
             sl.valueChanged.connect(lambda n, val=val: val.setText(str(n)))
             cl.addWidget(sl)
             self.dol_sl[key] = sl
-        self.dol_std = WrapCheck("Standard button mapping (required for the remap above)")
+        self.dol_std = WrapCheck("Standard button mapping (required for remap above)")
         self.dol_std.setChecked(True)
         self.dol_walk = WrapCheck("LB = walk modifier (50% stick)")
         self.dol_walk.setChecked(True)
         cl.addWidget(self.dol_std)
         cl.addWidget(self.dol_walk)
-        cl.addWidget(label("Dead zone is always 0 (this app handles it). Radius 63 makes this app's 1.0 "
-                           "equal Melee's full 80 units.", "dim", True))
         row = QHBoxLayout()
-        row.addWidget(button("✔  Apply remap + Dolphin", self.apply_dolphin, "primary"), 1)
-        row.addWidget(button("↶  Restore", self.restore_dolphin))
+        row.setSpacing(8)
+        row.addWidget(button("Apply remap & Dolphin", self.apply_dolphin, "primary", "check"), 1)
+        row.addWidget(button("Restore backup", self.restore_dolphin, icon_name="undo"))
         cl.addLayout(row)
-        self.dol_status = label("Close Slippi Dolphin before applying.", "dim", True)
+        self.dol_status = label("Close Slippi Dolphin before applying", "muted", True)
         cl.addWidget(self.dol_status)
         lay.addWidget(c)
+
         c, cl = card("Auto sync")
-        self.cb_sync = WrapCheck("Keep Dolphin pointed at the virtual pad (updates the Device line if the "
-                                 "XInput slot changes, with backup)")
+        self.cb_sync = WrapCheck("Keep Dolphin pointed at the virtual pad automatically if XInput slot numbers shift")
         self.cb_sync.setChecked(self.cfg.get("auto_sync", True))
         self.cb_sync.clicked.connect(lambda on: (self.cfg.__setitem__("auto_sync", on), self.save_appcfg()))
         cl.addWidget(self.cb_sync)
         lay.addWidget(c)
 
-    # ----- system tab (latency + tray/autostart)
+    # ---------- system tab ----------
     def build_system(self):
-        w, lay, _ = self.page("System")
-        c, cl = card("Ruleset check (community drafts)")
-        cl.addWidget(label("Based on the Melee Controller Ruleset Proposal 2024 (rev. 2025-08) and the Conch "
-                           "ruleset draft. Neither is adopted everywhere: check your tournament's rules.",
-                           "dim", True))
+        w, lay, _ = self.page("System", "Tournament compliance, live latency telemetry, background behavior, and streaming")
+
+        c, cl = card("Ruleset check",
+                     "Checked against the Melee Controller Ruleset Proposal 2024 (rev. 2025-08) and Conch draft — confirm with your TO")
         self.legal_lbl = label("", wrap=True)
         self.legal_lbl.setTextFormat(Qt.RichText)
         cl.addWidget(self.legal_lbl)
-        cl.addWidget(self.tourney_button())
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addWidget(self.tourney_button())
+        row.addWidget(self.lock_button())
+        cl.addLayout(row)
         lay.addWidget(c)
-        c, cl = card("Latency (live)")
+
+        c, cl = card("Live latency telemetry", "Roll the stick continuously to measure controller polling interval (wired is typically 1–4 ms)")
         self.lat = label("")
-        self.lat.setStyleSheet("font-family:Consolas; font-size:10pt;")
-        self.lat.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)   # long monospace lines must not widen the page
+        self.lat.setStyleSheet("font-family:'Cascadia Mono','Consolas',monospace; font-size:9.5pt;")
+        self.lat.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.lat.setWordWrap(True)
         cl.addWidget(self.lat)
-        cl.addWidget(label("Keep spinning the stick so the controller interval is measured. Wired is "
-                           "usually 1-4 ms; dongle / Bluetooth higher.", "dim", True))
         lay.addWidget(c)
-        c, cl = card("Background")
+
+        c, cl = card("Background & startup")
         row = QHBoxLayout()
-        row.addWidget(label("Close button (X):"))
+        row.setSpacing(8)
+        row.addWidget(label("Close button (X)"))
         self.close_pick = QComboBox()
         for txt, key in (("Minimize to taskbar (recommended)", "minimize"),
-                         ("Hide to tray icon", "tray"), ("Quit the app", "quit")):
+                         ("Hide to system tray", "tray"), ("Quit Melee Tuner", "quit")):
             self.close_pick.addItem(txt, key)
         self.close_pick.setCurrentIndex(self.close_pick.findData(self.close_mode()))
         self.close_pick.currentIndexChanged.connect(
             lambda _i: (self.cfg.__setitem__("close_mode", self.close_pick.currentData()), self.save_appcfg()))
-        row.addWidget(self.close_pick)
         self.close_pick.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.close_pick.setMinimumContentsLength(12)
-        row.setStretch(1, 1)
+        row.addWidget(self.close_pick, 1)
         cl.addLayout(row)
-        cl.addWidget(button("Quit Melee Tuner", self.quit_app))
-        cl.addWidget(label("Minimize keeps the engine running and the window on the taskbar. "
-                           "Opening Melee Tuner again always brings this window back.", "dim", True))
-        self.cb_auto = WrapCheck("Start with Windows (minimized, engine on)")
+        self.cb_auto = WrapCheck("Start with Windows (minimized, engine active)")
         self.cb_auto.setChecked(autostart.enabled())
         self.cb_auto.clicked.connect(self.set_autostart)
         cl.addWidget(self.cb_auto)
+        cl.addWidget(button("Quit Melee Tuner", self.quit_app, "danger"))
         lay.addWidget(c)
-        c, cl = card("Stream & overlay")
-        self.cb_obs = WrapCheck(f"Input display for OBS (Browser Source: http://127.0.0.1:{OBS_PORT}/ , 520×260)")
+
+        c, cl = card("Stream & overlay", "Overlay works over Dolphin in windowed or borderless fullscreen")
+        self.cb_obs = WrapCheck(f"OBS input display (Browser Source: http://127.0.0.1:{OBS_PORT}/ · 520×260)")
         self.cb_obs.clicked.connect(self.toggle_obs)
         cl.addWidget(self.cb_obs)
         row = QHBoxLayout()
+        row.setSpacing(8)
         row.addWidget(button("Copy OBS URL", lambda: (QApplication.clipboard().setText(f"http://127.0.0.1:{OBS_PORT}/"),
-                                                      self.add_log("info", "OBS URL copied."))))
-        row.addWidget(button("Preview", lambda: os.startfile(f"http://127.0.0.1:{OBS_PORT}/")))
+                                                      self.add_log("info", "OBS URL copied to clipboard"))))
+        row.addWidget(button("Preview in browser", lambda: webbrowser.open(f"http://127.0.0.1:{OBS_PORT}/")))
         cl.addLayout(row)
-        self.cb_overlay = WrapCheck("In-game overlay (always on top; drag to move; Back+Start toggles)")
+        self.cb_overlay = WrapCheck("In-game overlay (always on top; drag to move; Back + Start toggles)")
         self.cb_overlay.clicked.connect(self.toggle_overlay)
         cl.addWidget(self.cb_overlay)
-        cl.addWidget(label("The overlay shows over Dolphin in windowed or borderless fullscreen, not exclusive "
-                           "fullscreen.", "dim", True))
         lay.addWidget(c)
+
         lay.addWidget(self.overlay_card())
         lay.addWidget(self.backup_card())
+
         c, cl = card("Folders")
         row = QHBoxLayout()
-        for txt, path in (("Project", ROOT), ("Logs", LOGDIR), ("Exports", EXPORTS)):
+        row.setSpacing(8)
+        for txt, path in (("App folder", ROOT), ("Logs", LOGDIR), ("Exports", EXPORTS)):
             row.addWidget(button(txt, lambda _=False, p=path: os.startfile(p)))
         cl.addLayout(row)
         lay.addWidget(c)
@@ -1536,7 +1516,12 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
     def S(self, k):
         return self.settings[SKEYS.index(k)]
 
-    def set(self, k, v):
+    def _bump_gen(self):
+        self.settings_gen.value = (self.settings_gen.value + 1) & 0x3FFFFFFF
+
+    def set(self, k, v, force=False):
+        if not force and self.locked():
+            return
         lo, hi = SETTINGS[k][1], SETTINGS[k][2]
         v = max(lo, min(hi, float(v)))
         st = step_of(k)
@@ -1544,6 +1529,7 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
         if st == 0.01:
             v = round(v, 2)
         self.settings[SKEYS.index(k)] = v
+        self._bump_gen()
         if k in self.vals:
             self.vals[k].setText(fmt(k, v))
 
@@ -1572,42 +1558,56 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
             del self.undo_stack[:-100]
 
     def undo(self):
+        if not self.guard_unlocked("undo changes"):
+            return
         cur = self.snapshot()
         while self.undo_stack and self.undo_stack[-1] == cur:
             self.undo_stack.pop()
         if not self.undo_stack:
-            self.add_log("info", "Nothing to undo.")
+            self.add_log("info", "Nothing to undo")
             return
         snap = self.undo_stack.pop()
         changed = [SETTINGS[k][3] for i, k in enumerate(SKEYS) if snap[i] != cur[i]]
         for i, v in enumerate(snap):
             self.settings[i] = v
+        self._bump_gen()
         self.sync_ui()
         self.logged_snap = self.snapshot()
         self.add_log("change", "Undo: " + ", ".join(changed))
 
     def on_toggle(self, k, on):
+        if not self.guard_unlocked("toggle settings"):
+            self.sync_ui()
+            return
+        if on and self.tourney_on() and k in ("laser_on", "macro_on"):
+            self.add_log("info", f"{SETTINGS[k][3].split(':')[0]} stays off while Tournament mode is active")
+            self.sync_ui()
+            return
         self.settings[SKEYS.index(k)] = 0.0 if on else 1.0
         self.push_undo()
         self.set(k, 1 if on else 0)
 
     def reset_one(self, k):
+        if not self.guard_unlocked("reset a parameter"):
+            return
         if self.S(k) == SETTINGS[k][0]:
             return
         self.push_undo()
         self.set(k, SETTINGS[k][0])
         self.sync_ui()
-        self.add_log("info", f"{SETTINGS[k][3]} reset to default ({SETTINGS[k][0]:g}).")
+        self.add_log("info", f"{SETTINGS[k][3]} reset to default ({SETTINGS[k][0]:g})")
 
     def apply_notch_preset(self, name):
+        if not self.guard_unlocked("change notch preset"):
+            self.sync_ui()
+            return
         self.push_undo()
         if name == "Off":
             self.set("notch_on", 0)
         else:
             d, wd, sd, ff, cu, ang, md, ffs = NOTCH_PRESETS[name]
             for k, v in (("notch_on", 1), ("notch_diag", d), ("notch_wd", wd), ("notch_sd", sd),
-                         ("notch_ff", ff), ("notch_cust", cu), ("notch_md", md),
-                         ("notch_ffs", ffs)):
+                         ("notch_ff", ff), ("notch_cust", cu), ("notch_md", md), ("notch_ffs", ffs)):
                 self.set(k, v)
             if ang is not None:
                 self.set("notch_ang", ang)
@@ -1615,11 +1615,14 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
         self.add_log("change", f"Notch preset: {name}")
 
     def reset_default(self):
+        if not self.guard_unlocked("reset settings to defaults"):
+            return
         self.push_undo()
         for i, k in enumerate(SKEYS):
             self.settings[i] = SETTINGS[k][0]
+        self._bump_gen()
         self.sync_ui()
-        self.add_log("info", "Settings reset to defaults.")
+        self.add_log("info", "Settings reset to defaults")
 
     def track_changes(self):
         cur = self.snapshot()
@@ -1639,7 +1642,7 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
                             old, new = ("on" if old else "off"), ("on" if new else "off")
                         else:
                             old, new = f"{old:g}", f"{new:g}"
-                        self.add_log("change", f"{SETTINGS[k][3]}: {old} -> {new}")
+                        self.add_log("change", f"{SETTINGS[k][3]}: {old} → {new}")
                 self.logged_snap, self.change_pending = cur, None
 
     # ---------- profile file ----------
@@ -1650,8 +1653,9 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
         for i, k in enumerate(SKEYS):
             if k in data:
                 self.settings[i] = float(data[k])
-            elif k in ("laser_on", "laser_side", "notch_ffs", "ffs_x", "ls_btn", "ls_level"):   # older profile: never inherit these from the previous character
+            elif k in ("laser_on", "laser_side", "notch_ffs", "ffs_x", "ls_btn", "ls_level"):
                 self.settings[i] = float(SETTINGS[k][0])
+        self._bump_gen()
 
     def save_profile(self):
         data = self.settings_dict()
@@ -1660,16 +1664,18 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
             json.dump(data, f, indent=2)
         if self.active_char:
             self.chars.save(self.active_char, self.settings_dict(), list(self.remap))
-        self.add_log("info", "Profile saved" + (f" (and {self.active_char})" if self.active_char else "") + ".")
+        self.add_log("info", "Profile saved" + (f" ({self.active_char})" if self.active_char else ""))
 
     def load_profile(self, silent=False, apply_ui=False):
         if not os.path.exists(PROFILE):
             if not silent:
-                self.add_log("warn", "No saved profile yet.")
+                self.add_log("warn", "No saved profile yet")
             return
         with open(PROFILE, encoding="utf-8") as f:
             data = json.load(f)
         if apply_ui:
+            if not self.guard_unlocked("reload profile"):
+                return
             self.push_undo()
         self.apply_settings_dict(data)
         if len(data.get("remap", [])) == REMAP_LEN:
@@ -1678,7 +1684,7 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
         if apply_ui:
             self.sync_ui()
             self.sync_remap()
-            self.add_log("info", "Profile loaded.")
+            self.add_log("info", "Profile loaded")
 
     # ---------- characters ----------
     def refresh_chars(self):
@@ -1686,12 +1692,12 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
         for n in self.chars.names():
             it = QListWidgetItem(n)
             if n == self.active_char:
-                it.setForeground(QColor(OUT))
+                it.setForeground(QColor(ACCENT))
             self.char_list.addItem(it)
         if hasattr(self, "tray_chars"):
             self.refresh_tray_chars()
-        self.char_badge.setText(f"Profile: {self.active_char}" if self.active_char else "")
-        self.char_badge.setVisible(bool(self.active_char))
+        self.char_badge.setText(self.active_char if self.active_char else "")
+        self.char_badge.setVisible(bool(self.active_char) and self.layout_mode != "compact")
 
     def refresh_tray_chars(self):
         self.tray_chars.clear()
@@ -1709,6 +1715,8 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
         self.activate_char(name)
 
     def overwrite_char(self):
+        if not self.guard_unlocked("overwrite a character profile"):
+            return
         it = self.char_list.currentItem()
         if not it:
             return
@@ -1716,6 +1724,8 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
         self.add_log("change", f"Character profile updated: {it.text()}")
 
     def delete_char(self):
+        if not self.guard_unlocked("delete a character profile"):
+            return
         it = self.char_list.currentItem()
         if not it:
             return
@@ -1729,10 +1739,10 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
     def activate_char(self, name):
         try:
             data = self.chars.load(name)
-        except OSError:
+        except (OSError, ValueError):
             return
         tourney = self.tourney_on()
-        if tourney:                       # store the real settings in the old profile, not the safe ones
+        if tourney:
             self.set_tourney(False, quiet=True)
         if self.active_char and self.active_char != name:
             self.chars.save(self.active_char, self.settings_dict(), list(self.remap))
@@ -1748,8 +1758,10 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
         self.save_appcfg()
         self.sync_ui()
         self.sync_remap()
+        self.sync_lock()
         self.logged_snap = self.snapshot()
         self.refresh_chars()
+        audio.play_cue("profile", self.cfg.get("sound_cues", True))
         self.add_log("ok", f"Profile active: {name}")
 
     # ---------- trainer ----------
@@ -1768,10 +1780,14 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
         on = not self.trainer.active
         self.trainer.set_active(on)
         self.practice_btn.setText("Stop practice" if on else "Start practice")
+        self.practice_btn.setObjectName("danger" if on else "primary")
+        self.practice_btn.setIcon(icons.make_icon("stop" if on else "play", 15,
+                                                  WARN if on else T.PRIMARY_FG, WARN if on else T.PRIMARY_FG))
+        self.practice_btn.style().unpolish(self.practice_btn)
+        self.practice_btn.style().polish(self.practice_btn)
         if not on:
             self.commit_history()
-        self.add_log("info", "Practice started: inputs are being graded." if on else
-                     "Practice stopped: results saved.")
+        self.add_log("info", "Practice started — grading live inputs" if on else "Practice stopped — results saved")
         self.update_trainer_ui()
 
     def trainer_reset(self):
@@ -1779,29 +1795,31 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
         self.trainer.reset()
         self.history.reset_marks()
         self.update_trainer_ui()
+        self.update_daily_targets()
 
     def update_trainer_ui(self):
         for name, (rate, info, dots) in self.drill_ui.items():
             d = self.trainer.drills[name]
             rate.setText(f"{d.rate:.0f}%" if d.total else "–")
             if name == "Firefox angle" and self.trainer.ff_target is not None and self.trainer.active:
-                info.setText(("Let go of the stick…   " if self.trainer.ff_wait else
-                              f"TARGET: {show_angle(self.trainer.ff_target)}   ") + d.last)
+                info.setText(("Release stick to center…  " if self.trainer.ff_wait else
+                              f"Target: {show_angle(self.trainer.ff_target)}  ") + d.last)
             elif name == "Tilt / smash" and self.trainer.want_smash is None and d.last:
                 n = self.trainer.tally
                 rate.setText("–")
-                info.setText(f"{n['tilt']} tilt · {n['smash']} smash   last: {d.last}   (not graded)")
+                info.setText(f"{n['tilt']} tilt · {n['smash']} smash · last: {d.last}")
             else:
-                info.setText(f"{d.ok}/{d.total}   last: {d.last}" if d.total else
-                             "No attempts yet." if self.trainer.active else "Paused: press Start practice.")
+                info.setText(f"{d.ok}/{d.total}  ·  {d.last}" if d.total else
+                             "Ready — waiting for attempts" if self.trainer.active else "Paused — click Start practice")
             dots.setText("".join(f"<span style='color:{OK if ok else WARN}'>●</span>" for ok in d.history))
+        self.update_daily_targets()
 
     # ---------- calibration ----------
     def calib_start(self, kind, secs):
         self.calib = {"kind": kind, "end": time.time() + secs, "samples": []}
         self.polar.live = []
         lbl = self.cal_center if kind == "center" else self.cal_spin
-        lbl.setText("Measuring… " + ("hands off!" if kind == "center" else "spin along the rim!"))
+        lbl.setText("Measuring — hands off the stick…" if kind == "center" else "Measuring — roll slowly around the rim…")
 
     def calib_step(self):
         c = self.calib
@@ -1816,21 +1834,23 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
         if c["kind"] == "center":
             r = analyze_center(c["samples"])
             self.cal_result["center_dz"] = r["center_dz"]
-            self.cal_center.setText(f"Offset {r['offset'][0]:+.3f}, {r['offset'][1]:+.3f}   noise {r['noise']:.3f}\n"
-                                    f"Suggested center deadzone: {r['center_dz']:.2f} (now {self.S('center_dz'):.2f})")
+            self.cal_center.setText(f"Offset {r['offset'][0]:+.3f}, {r['offset'][1]:+.3f} · noise {r['noise']:.3f}\n"
+                                    f"Suggested center deadzone: {r['center_dz']:.2f} (currently {self.S('center_dz'):.2f})")
         else:
             r = analyze_spin(c["samples"])
             self.polar.data = r["per_angle"]
             self.polar.update()
             if r["reach"] is None:
-                self.cal_spin.setText(f"Only {r['coverage'] * 100:.0f}% of directions covered. Spin more laps and retry.")
+                self.cal_spin.setText(f"Only {r['coverage'] * 100:.0f}% of directions covered — spin a few more laps and retry")
                 return
             self.cal_result["reach"] = r["reach"]
-            self.cal_spin.setText(f"Weakest direction {r['weakest']:.3f}, strongest {r['strongest']:.3f}\n"
-                                  f"Suggested full-reach radius: {r['reach']:.2f} (now {self.S('reach'):.2f})")
-        self.cal_apply.setEnabled(bool(self.cal_result))
+            self.cal_spin.setText(f"Weakest direction {r['weakest']:.3f} · strongest {r['strongest']:.3f}\n"
+                                  f"Suggested full-reach radius: {r['reach']:.2f} (currently {self.S('reach'):.2f})")
+        self.cal_apply.setEnabled(bool(self.cal_result) and not self.locked())
 
     def calib_apply(self):
+        if not self.guard_unlocked("apply calibration"):
+            return
         self.push_undo()
         for k, v in self.cal_result.items():
             self.set(k, v)
@@ -1839,9 +1859,14 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
 
     # ---------- remap ----------
     def set_remap(self, slot, bit):
+        if not self.guard_unlocked("change button remap"):
+            self.sync_remap()
+            return
         self.remap[slot] = int(bit)
 
     def reset_remap(self):
+        if not self.guard_unlocked("reset button remap"):
+            return
         for i, v in enumerate(default_remap()):
             self.remap[i] = v
         self.sync_remap()
@@ -1852,85 +1877,88 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
 
     # ---------- dolphin ----------
     def dol_path(self):
-        i = self.dol_target.currentIndex()
-        return self.dol_cfgs[i][1] if self.dol_cfgs and i >= 0 else None
+        i = self.dol_target.currentIndex() if hasattr(self, "dol_target") else -1
+        return self.dol_cfgs[i][1] if getattr(self, "dol_cfgs", None) and 0 <= i < len(self.dol_cfgs) else None
 
     def dol_msg(self, text, col):
-        for l in (self.dol_status, self.remap_status):      # bottom and top of the page
+        for l in (self.dol_status, self.remap_status):
             l.setText(text)
             l.setStyleSheet(f"color:{col};")
 
     def apply_dolphin(self):
-        self.save_profile()          # the remap is already live in the engine; make it stick
+        self.save_profile()
         path = self.dol_path()
         if not path:
-            return self.dol_msg("No Dolphin config found.", WARN)
+            return self.dol_msg("No Dolphin config found — click Browse folder to pick your Slippi directory", WARN)
         if dolphin.dolphin_running():
-            return self.dol_msg("Remap saved and active. Dolphin config not written: Slippi Dolphin is "
-                                "running, so close it and press Apply again.", WARN)
+            return self.dol_msg("Remap saved. Close Slippi Dolphin first, then click Apply again to update GCPadNew.ini", WARN)
         vslot = int(self.state[SI["vslot"]])
         if vslot < 0:
-            return self.dol_msg("Remap saved. Start the engine first, then press Apply again.", WARN)
+            return self.dol_msg("Remap saved. Install ViGEmBus and start the virtual controller first, then click Apply", WARN)
         v = {k: s.value() for k, s in self.dol_sl.items()}
         vals = dolphin.ideal_values(vslot, v["radius"], v["c_radius"], v["trig"],
                                     self.dol_walk.isChecked(), self.dol_std.isChecked())
         try:
             bk = dolphin.apply(path, self.dol_port.currentText(), vals, os.path.join(DATA, "backups"))
         except OSError as e:
-            return self.dol_msg(f"Failed: {e}", WARN)
-        msg = (f"Applied to port {self.dol_port.currentText()}: XInput/{vslot}, radius {v['radius']}/"
-               f"{v['c_radius']}, dead zone 0, trigger {v['trig']}%.")
-        self.dol_msg(msg + "\nBackup: data/backups/" + os.path.basename(bk or "-"), OK)
-        self.add_log("change", "Dolphin config " + msg)
+            return self.dol_msg(f"Could not write Dolphin config: {e}", WARN)
+        msg = f"Port {self.dol_port.currentText()} → XInput/{vslot}, radius {v['radius']}/{v['c_radius']}, dead zone 0, trigger {v['trig']}%"
+        self.dol_msg(msg + f" (backup: {os.path.basename(bk or '-')})", OK)
+        self.add_log("change", "Dolphin synced: " + msg)
+        self.update_readiness()
 
     def restore_dolphin(self):
         path = self.dol_path()
         bdir = os.path.join(DATA, "backups")
         bks = sorted(f for f in os.listdir(bdir) if f.startswith("GCPadNew_")) if os.path.isdir(bdir) else []
         if not path or not bks:
-            return self.dol_msg("No backup to restore.", WARN)
+            return self.dol_msg("No backup file available to restore", WARN)
         if dolphin.dolphin_running():
-            return self.dol_msg("Close Slippi Dolphin first.", WARN)
+            return self.dol_msg("Close Slippi Dolphin before restoring its config", WARN)
         dolphin.restore(path, os.path.join(bdir, bks[-1]))
-        self.dol_msg(f"Restored {bks[-1]}.", OK)
+        self.dol_msg(f"Restored {bks[-1]}", OK)
         self.add_log("change", f"Dolphin config restored from {bks[-1]}")
 
     # ---------- replays ----------
     def build_replays(self):
-        w, lay, _ = self.page("Slippi replays",
-                              "Reads your .slp files: wavedash angles, flat (missed) wavedashes, wavelands, "
-                              "L-cancel rate and stick usage per player.")
-        c, cl = card("Folder")
+        w, lay, _ = self.page(
+            "Slippi replays",
+            "Analyzes .slp files for wavedash angles, flat misses, shield drops, accidental side Bs, and L-cancels"
+        )
+        c, cl = card("Replay folder")
         row = QHBoxLayout()
+        row.setSpacing(8)
         self.rep_folder = label(self.replay_dir(), "dim", True)
         row.addWidget(self.rep_folder, 1)
         row.addWidget(button("Auto-detect", self.replay_auto))
-        row.addWidget(button("Browse…", self.replay_browse))
+        row.addWidget(button("Browse", self.replay_browse))
         cl.addLayout(row)
         row = QHBoxLayout()
+        row.setSpacing(8)
         row.addWidget(button("Refresh list", self.replay_refresh))
         row.addWidget(button("Analyze selected", self.replay_analyze, "primary"))
         row.addWidget(button("Analyze last 10", lambda: self.replay_analyze(last=10)))
         cl.addLayout(row)
         self.rep_list = QListWidget()
         self.rep_list.setSelectionMode(QAbstractItemView.ExtendedSelection)
-        self.rep_list.setMinimumHeight(160)
+        self.rep_list.setMinimumHeight(152)
         cl.addWidget(self.rep_list)
         lay.addWidget(c)
-        c, cl = card("Results")
-        self.rep_table = QTableWidget(0, 7)
+
+        c, cl = card("Analysis results")
+        self.rep_table = QTableWidget(0, 8)
         self.rep_table.setHorizontalHeaderLabels(["Port · char", "Games", "Wavedash", "Avg angle",
-                                                  "Flat", "Waveland", "L-cancel"])
+                                                  "Flat", "Waveland", "L-cancel", "Acc. Side-B"])
         self.rep_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.rep_table.verticalHeader().hide()
         self.rep_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.rep_table.setStyleSheet(f"QTableWidget{{background:{BG}; border:none; gridline-color:{LINE};}}"
-                                     f"QHeaderView::section{{background:{CARD}; color:{DIM}; border:none; padding:4px;}}")
-        self.rep_table.setMinimumHeight(170)
+        self.rep_table.setMinimumHeight(160)
         cl.addWidget(self.rep_table)
-        self.rep_note = label("", "dim", True)
+        self.rep_note = label("", "muted", True)
         cl.addWidget(self.rep_note)
         lay.addWidget(c)
+
+        lay.addWidget(self.replay_advisor_card())
         lay.addWidget(self.trend_card())
         lay.addStretch()
         self.replay_refresh()
@@ -1948,15 +1976,14 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
         self.rep_list.clear()
         folder = self.rep_folder.text()
         if not os.path.isdir(folder):
-            self.rep_note.setText("Folder not found. In Slippi Launcher → Settings → Replays, check the replay "
-                                  "folder and that saving replays is on, then Browse to it.")
+            self.rep_note.setText("Replay folder not found — check Slippi Launcher → Settings → Replays or click Browse")
             self.rep_files = []
             return
         self.rep_files = slp.recent_replays(folder, 200)
         for f in self.rep_files:
             self.rep_list.addItem(f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(os.path.getmtime(f)))}   "
                                   f"{os.path.basename(f)}")
-        self.rep_note.setText(f"{len(self.rep_files)} replays found." if self.rep_files else "No .slp files here yet.")
+        self.rep_note.setText(f"{len(self.rep_files)} replays found" if self.rep_files else "No .slp files in this folder yet")
 
     def replay_analyze(self, last=None):
         if last:
@@ -1964,10 +1991,12 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
         else:
             files = [self.rep_files[self.rep_list.row(it)] for it in self.rep_list.selectedItems()]
         if not files:
-            self.rep_note.setText("Select one or more replays first.")
+            self.rep_note.setText("Select one or more replays first")
             return
         QApplication.setOverrideCursor(Qt.WaitCursor)
-        agg, errors = {}, 0
+        agg, total_adv, errors = {}, {"games": 0, "wavedashes": 0, "flat_airdodges": 0, "sd_ok": 0, "sd_miss": 0,
+                                      "lasers": 0, "side_bs": 0, "accidental_side_bs": 0, "lcancel_ok": 0,
+                                      "lcancel_total": 0, "_ang_sum": 0.0}, 0
         try:
             for f in files:
                 try:
@@ -1977,7 +2006,8 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
                     continue
                 for port, r in res.items():
                     key = f"P{port} · {r['character']}"
-                    a = agg.setdefault(key, {"games": 0, "wd": 0, "ang": 0.0, "flat": 0, "wl": 0, "lok": 0, "ltot": 0})
+                    a = agg.setdefault(key, {"games": 0, "wd": 0, "ang": 0.0, "flat": 0, "wl": 0,
+                                             "lok": 0, "ltot": 0, "asb": 0, "sb": 0})
                     a["games"] += 1
                     a["wd"] += r["wavedashes"]
                     a["ang"] += (r["wavedash_avg_angle"] or 0) * r["wavedashes"]
@@ -1985,24 +2015,43 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
                     a["wl"] += r["wavelands"]
                     a["lok"] += r["lcancel_ok"]
                     a["ltot"] += r["lcancel_total"]
+                    a["asb"] += r.get("accidental_side_bs", 0)
+                    a["sb"] += r.get("side_bs", 0)
+
+                    total_adv["games"] += 1
+                    total_adv["wavedashes"] += r["wavedashes"]
+                    total_adv["_ang_sum"] += (r["wavedash_avg_angle"] or 0) * r["wavedashes"]
+                    total_adv["flat_airdodges"] += r["flat_airdodges"]
+                    total_adv["sd_ok"] += r.get("sd_ok", 0)
+                    total_adv["sd_miss"] += r.get("sd_miss", 0)
+                    total_adv["lasers"] += r.get("lasers", 0)
+                    total_adv["side_bs"] += r.get("side_bs", 0)
+                    total_adv["accidental_side_bs"] += r.get("accidental_side_bs", 0)
+                    total_adv["lcancel_ok"] += r["lcancel_ok"]
+                    total_adv["lcancel_total"] += r["lcancel_total"]
         finally:
             QApplication.restoreOverrideCursor()
+
         self.rep_table.setRowCount(len(agg))
         for row, (key, a) in enumerate(sorted(agg.items())):
+            sb_cell = f"{a['asb']}/{a['sb']}" if a["sb"] else "–"
             vals = [key, a["games"], a["wd"], f"{a['ang'] / a['wd']:.1f}°" if a["wd"] else "–",
                     f"{a['flat']} ({100 * a['flat'] / (a['wd'] + a['flat']):.0f}%)" if a["wd"] + a["flat"] else "0",
-                    a["wl"], f"{100 * a['lok'] / a['ltot']:.0f}% ({a['lok']}/{a['ltot']})" if a["ltot"] else "–"]
+                    a["wl"], f"{100 * a['lok'] / a['ltot']:.0f}% ({a['lok']}/{a['ltot']})" if a["ltot"] else "–",
+                    sb_cell]
             for col, v in enumerate(vals):
                 self.rep_table.setItem(row, col, QTableWidgetItem(str(v)))
-        self.rep_note.setText(f"{len(files) - errors} replay(s) analyzed" + (f", {errors} unreadable." if errors else ".") +
-                              " Avg angle: under 21° = max-length wavedash. Flat = airdodge from jumpsquat that "
-                              "went into the air (stick Y inside the deadzone).")
-        self.add_log("info", f"Analyzed {len(files) - errors} replay(s).")
+
+        total_adv["wavedash_avg_angle"] = (total_adv["_ang_sum"] / total_adv["wavedashes"]) if total_adv["wavedashes"] else None
+        self.update_replay_advisor(total_adv)
+        self.rep_note.setText(f"{len(files) - errors} replay(s) analyzed" + (f", {errors} unreadable" if errors else "") +
+                              " · Under 21° = max-length wavedash · Acc. Side-B tracks brief horizontal stick or flip right before B")
+        self.add_log("info", f"Analyzed {len(files) - errors} replay(s)")
 
     # ---------- snapback tuner ----------
     def tuner_start(self):
         self.tuner = {"measures": [], "armed": False, "due": None}
-        self.tune_lbl.setText("Recording… 0/20 releases")
+        self.tune_lbl.setText("Recording… 0 / 20 releases")
 
     def tuner_step(self):
         t = self.tuner
@@ -2014,7 +2063,7 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
                 t["armed"] = True
             elif t["armed"] and mag < 0.16:
                 t["armed"] = False
-                t["due"] = now + 0.25        # let it ring out, then read the 1 ms history
+                t["due"] = now + 0.25
             return
         if now < t["due"]:
             return
@@ -2023,7 +2072,7 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
         i0 = self.hidx.value
         h = self.hist
         best = None
-        for idx in (0, 2):                    # raw lx, raw ly
+        for idx in (0, 2):
             tr = [h[((i0 - n + j) % HIST) * 4 + idx] for j in range(n)]
             m = snaptune.measure(tr)
             if m and (best is None or m["rebound_peak"] > best["rebound_peak"]):
@@ -2031,28 +2080,30 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
         if best:
             t["measures"].append(best)
         k = len(t["measures"])
-        self.tune_lbl.setText(f"Recording… {k}/20 releases (last rebound {best['rebound_peak']:.2f})" if best
-                              else f"Recording… {k}/20 releases")
+        self.tune_lbl.setText(f"Recording… {k} / 20 releases (last rebound {best['rebound_peak']:.2f})" if best
+                              else f"Recording… {k} / 20 releases")
         if k >= 20:
             self.tuner = None
             sug = snaptune.suggest(t["measures"])
             if not sug:
-                self.tune_lbl.setText("Not enough clean releases. Try again.")
+                self.tune_lbl.setText("Not enough clean releases — click Start to try again")
                 return
             for key in ("fast_ms", "window_ms", "intent"):
                 self.cal_result[key] = sug[key]
             self.tune_lbl.setText(
-                f"Worst release {sug['worst_release_ms']} ms · worst rebound {sug['worst_peak']:.2f} lasting "
-                f"{sug['worst_rebound_ms']} ms\nSuggested: fast-release {sug['fast_ms']} ms (now {self.S('fast_ms'):g}), "
-                f"window {sug['window_ms']} ms (now {self.S('window_ms'):g}), intent {sug['intent']} "
-                f"(now {self.S('intent'):g})")
-            self.cal_apply.setEnabled(True)
+                f"Worst release {sug['worst_release_ms']} ms · peak rebound {sug['worst_peak']:.2f} lasting "
+                f"{sug['worst_rebound_ms']} ms\nSuggested: fast-release {sug['fast_ms']} ms, "
+                f"window {sug['window_ms']} ms, intent {sug['intent']}"
+            )
+            self.cal_apply.setEnabled(not self.locked())
 
     # ---------- share ----------
     def share_profile(self):
         return share.pack(self.active_char or "My setup", self.settings_dict(), list(self.remap))
 
     def share_apply(self, prof):
+        if not self.guard_unlocked("import a profile"):
+            return
         self.push_undo()
         self.apply_settings_dict(prof["settings"])
         if len(prof.get("remap", [])) == REMAP_LEN:
@@ -2080,7 +2131,7 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
 
     def share_copy_code(self):
         QApplication.clipboard().setText(share.to_code(self.share_profile()))
-        self.add_log("info", "Share code copied to clipboard.")
+        self.add_log("info", "Share code copied to clipboard")
 
     def share_paste_code(self):
         code, ok = QInputDialog.getText(self, "Paste share code", "Code (starts with MT1:):",
@@ -2106,10 +2157,10 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
         try:
             if on and not self.obs.running:
                 self.obs.start()
-                self.add_log("ok", f"OBS input display on: http://127.0.0.1:{OBS_PORT}/")
+                self.add_log("ok", f"OBS input display active at http://127.0.0.1:{OBS_PORT}/")
             elif not on and self.obs.running:
                 self.obs.stop()
-                self.add_log("info", "OBS input display off.")
+                self.add_log("info", "OBS input display stopped")
         except OSError as e:
             on = False
             self.add_log("warn", f"Could not start OBS display (port {OBS_PORT} busy?): {e}")
@@ -2123,6 +2174,7 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
             pos = self.cfg.get("overlay_pos")
             if pos:
                 self.overlay.move(*pos)
+            self.overlay.clamp_to_screens()
             self.overlay.show()
         else:
             self.overlay.hide()
@@ -2133,16 +2185,17 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
     def current_preset_name(self):
         cur = tuple(int(self.S(k) >= 0.5) for k in ("notch_diag", "notch_wd", "notch_sd", "notch_ff", "notch_cust",
                                                      "notch_md", "notch_ffs"))
-        for name, (d, wd, sd, ff, cu, _a, md, ffs) in NOTCH_PRESETS.items():
+        for name, (d, wd, sd, ff, cu, ang, md, ffs) in NOTCH_PRESETS.items():
             if (d, wd, sd, ff, cu, md, ffs) == cur:
-                return name
-        return "custom"
+                if ang is None or abs(self.S("notch_ang") - ang) < 0.25:
+                    return name
+        return "Custom"
 
-    # ---------- hotkeys ----------
     # ---------- trainer history ----------
     def commit_history(self):
         self.history.commit(self.trainer, time.strftime("%Y-%m-%d"))
         self.refresh_history_chart()
+        self.update_daily_targets()
 
     def refresh_history_chart(self):
         self.hist_chart.series = {n: self.history.series(n) for n in HistoryChart.COLORS}
@@ -2155,8 +2208,6 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
              "os.write(1, ','.join(str(i) for i in range(4) if x.XInputGetState(i,ctypes.byref(G()))==0).encode())")
 
     def check_reconnect(self):
-        """XInput inside a long-running process can miss a re-plugged pad. While disconnected,
-        probe from a fresh process every 2 s; if a physical pad is there, restart the engine."""
         s = self.state
         alive = self.proc is not None and self.proc.is_alive()
         if not alive or not s[SI["running"]] or s[SI["connected"]]:
@@ -2174,17 +2225,18 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
             slots = {int(x) for x in out.split(",") if x.strip().isdigit()}
             real = slots - {int(s[SI["vslot"]])}
             if real:
-                self.add_log("ok", f"Controller found again on XInput/{min(real)}: restarting engine.")
+                self.add_log("ok", f"Controller reconnected on XInput/{min(real)} — restarting engine")
                 self.disc_since = None
-                self.toggle_engine()          # stop
+                self.toggle_engine()
                 self.start_engine()
             return
         if now - self.disc_since >= 2 and now >= self.probe_next:
             self.probe_next = now + 2
             try:
-                self.probe = subprocess.Popen(([sys.executable, "--xinput-probe"] if getattr(sys, "frozen", False)
-                                               else [sys.executable, "-c", self.PROBE]), stdout=subprocess.PIPE,
-                                              stderr=subprocess.DEVNULL, creationflags=0x08000000)
+                self.probe = subprocess.Popen(
+                    ([sys.executable, "--xinput-probe"] if getattr(sys, "frozen", False) else [sys.executable, "-c", self.PROBE]),
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=0x08000000,
+                )
             except OSError:
                 self.probe = None
 
@@ -2203,10 +2255,9 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
             return
         res = dolphin.sync_device(path, self.dol_port.currentText(), vs, os.path.join(DATA, "backups"))
         if res == "updated":
-            self.add_log("change", f"Auto sync: Dolphin port {self.dol_port.currentText()} → XInput/{vs} (backup saved)")
+            self.add_log("change", f"Auto sync: Dolphin Port {self.dol_port.currentText()} → XInput/{vs} (backup saved)")
         elif res == "dolphin_running":
-            self.add_log("warn", f"Virtual pad is XInput/{vs} but Dolphin points elsewhere. Close Dolphin to auto-fix, "
-                                 f"or select XInput/{vs} in Dolphin.")
+            self.add_log("warn", f"Virtual pad is XInput/{vs} while Dolphin points elsewhere — close Dolphin to auto-sync")
 
     # ---------- ruleset ----------
     def update_legal(self):
@@ -2217,12 +2268,13 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
             return
         self._legal_key = key
         col = {legality.OK: OK, legality.WARN: GOLD, legality.BAD: WARN}
-        icon = {legality.OK: "✔", legality.WARN: "!", legality.BAD: "✖"}
+        tag = {legality.OK: "OK", legality.WARN: "Check", legality.BAD: "Banned"}
         self.legal_lbl.setText("<br>".join(
-            f"<span style='color:{col[st]}; font-weight:700'>{icon[st]} {item}</span>"
-            f"<span style='color:{DIM}'> — {note}</span>" for st, item, note in res))
+            f"<span style='color:{col[st]}; font-weight:600'>[{tag[st]}] {item}</span>"
+            f"<span style='color:{T.FG_SEC}'> — {note}</span>" for st, item, note in res))
         bad = sum(st == legality.BAD for st, _, _ in res)
-        self.legal_badge.setText(f"✖ Ruleset: {bad} issue{'s' * (bad != 1)}" if bad else "✔ Ruleset OK")
+        self.legal_badge.setText(f"Ruleset: {bad} issue{'s' * (bad != 1)}" if bad else "Ruleset OK")
+        self.legal_badge.setIcon(icons.make_icon("alert" if bad else "check", 14, WARN if bad else OK, WARN if bad else OK))
         self.legal_badge.setStyleSheet(f"color:{WARN if bad else OK};")
 
     # ---------- system ----------
@@ -2244,7 +2296,7 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
                 lines = f.read().splitlines()
         else:
             lines = list(self.session_log)
-        out = ["Melee Controller Tuner report", f"Generated: {now}",
+        out = ["Melee Tuner diagnostic report", f"Generated: {now}",
                f"Character profile: {self.active_char or '-'}", ""]
         if on["settings"]:
             out += ["== Current settings =="]
@@ -2278,24 +2330,29 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
         self.stop_ev.clear()
         self.proc = mp.Process(target=engine_main, daemon=True,
                                args=(self.settings, self.state, self.hist, self.hidx, self.events,
-                                     self.stop_ev, self.remap))
+                                     self.stop_ev, self.remap, self.settings_gen))
         self.proc.start()
-        self.btn_run.setText("■  Stop")
+        self.btn_run.setText("Stop")
         self.btn_run.setObjectName("danger")
-        self.btn_run.style().unpolish(self.btn_run); self.btn_run.style().polish(self.btn_run)
+        self.btn_run.setIcon(icons.make_icon("stop", 15, WARN, WARN))
+        self.btn_run.style().unpolish(self.btn_run)
+        self.btn_run.style().polish(self.btn_run)
         if hasattr(self, "tray_run"):
             self.tray_run.setText("Stop engine")
-        self.add_log("info", "Engine started.")
+        self.add_log("info", "Engine started")
 
     def toggle_engine(self):
         if self.proc and self.proc.is_alive():
             self.stop_ev.set()
             self.proc.join(2)
-            self.btn_run.setText("▶  Start")
+            self.btn_run.setText("Start")
             self.btn_run.setObjectName("primary")
-            self.btn_run.style().unpolish(self.btn_run); self.btn_run.style().polish(self.btn_run)
-            self.tray_run.setText("Start engine")
-            self.add_log("info", "Engine stopped. Virtual controller released.")
+            self.btn_run.setIcon(icons.make_icon("play", 15, T.PRIMARY_FG, T.PRIMARY_FG))
+            self.btn_run.style().unpolish(self.btn_run)
+            self.btn_run.style().polish(self.btn_run)
+            if hasattr(self, "tray_run"):
+                self.tray_run.setText("Start engine")
+            self.add_log("info", "Engine stopped — virtual controller released")
         else:
             self.start_engine()
 
@@ -2313,18 +2370,31 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
             return
         it = QListWidgetItem(f"{ts}  {text}")
         it.setForeground(QColor({"warn": WARN, "error": WARN, "leak": RAW, "ok": OK,
-                                 "change": "#a99dff"}.get(kind, FG)))
+                                 "preview": GOLD, "change": ACCENT}.get(kind, T.FG_SEC)))
         self.log.insertItem(0, it)
         if self.log.count() > 400:
             self.log.takeItem(400)
         if kind in ("warn", "error"):
-            self.banner.setText("⚠  " + text)
+            self.banner.setObjectName("banner")
+            self.banner.style().unpolish(self.banner)
+            self.banner.style().polish(self.banner)
+            self.banner.setText(text)
             self.banner.show()
-            toast("Melee Controller Tuner", text)
+            self.banner_wrap.show()
+            self.notify("Melee Tuner", text)
+        elif kind == "preview":
+            # Calm informational state — never a screaming red error banner!
+            self.banner.setObjectName("banner_info")
+            self.banner.style().unpolish(self.banner)
+            self.banner.style().polish(self.banner)
+            self.banner.setText(text + " Use the Setup checklist on Home to install it in one click.")
+            self.banner.show()
+            self.banner_wrap.show()
         elif kind == "ok":
             self.banner.hide()
+            self.banner_wrap.hide()
             if not self.isVisible() or "Profile active" in text:
-                toast("Melee Controller Tuner", text)
+                self.notify("Melee Tuner", text)
 
     # ---------- timers ----------
     def fast_tick(self):
@@ -2335,10 +2405,11 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
             self.overlay_feed()
         self.trainer.jumpsquat = int(self.S("jumpsquat"))
         self.trainer.frame(s[SI["olx"]], s[SI["oly"]], s[SI["olt"]], s[SI["ort"]],
-                           to_gc(int(s[SI["obuttons"]])), s[SI["rlx"]])
+                           to_gc(int(s[SI["obuttons"]])), s[SI["rlx"]],
+                           cx=s[SI["orx"]], cy=s[SI["ory"]])
         step = self.combo.update(s[SI["buttons"]])
         if self.listen_step(int(s[SI["buttons"]])):
-            return                     # waiting for a button to remap: do not run hotkeys
+            return
         if self.combo.last_hotkey:
             self.on_hotkey(self.combo.last_hotkey)
         if self.tuner:
@@ -2347,6 +2418,7 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
             n = self.chars.neighbor(self.active_char, step)
             if n:
                 self.activate_char(n)
+                self.overlay.show_flash(f"Profile: {n}")
         if self.calib:
             self.calib_step()
 
@@ -2364,44 +2436,91 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
         self.update_legal()
         self.check_dolphin_sync()
         self.check_reconnect()
+
+        now = time.time()
+        if now >= self._hw_next:
+            self._hw_next = now + 5.0
+            self.refresh_hardware_info()
+
         if self.overlay.isVisible():
             self.overlay.update()
         if not self.isVisible() or self.isMinimized():
             return
+
+        # Background CPU/GPU throttle: when Slippi Dolphin is in focus behind Melee Tuner, slow repaints to ~6 fps
+        if self.playing and not self.isActiveWindow():
+            self._bg_div = (self._bg_div + 1) % 5
+            if self._bg_div != 0:
+                return
+
         s = self.state
         alive = self.proc is not None and self.proc.is_alive()
         if alive and s[SI["running"]]:
-            conn = s[SI["connected"]]
-            mode = BAT_TYPES.get(int(s[SI["bat_type"]]), "?") if conn else "—"
-            self.status.setStyleSheet(f"color:{OK if conn else WARN};")
-            self.status.setText(f"{'CONNECTED' if conn else 'DISCONNECTED'}  ·  XInput/{int(s[SI['slot']])} → "
-                                f"virtual XInput/{int(s[SI['vslot']])}  ·  {mode}  ·  "
-                                f"{int(s[SI['in_hz']])} reports/s  ·  engine {int(s[SI['loop_hz']])} Hz")
+            conn = bool(s[SI["connected"]])
+            vigem = bool(s[SI["vigem_ok"]])
+            mode = BAT_TYPES.get(int(s[SI["bat_type"]]), "–") if conn else "–"
+            if conn and vigem:
+                self.status_dot.setStyleSheet(f"color:{OK}; font-size:9pt; background:transparent;")
+                self.status.setText(f"Connected · XInput/{int(s[SI['slot']])} → virtual XInput/{int(s[SI['vslot']])} · "
+                                    f"{mode} · {int(s[SI['in_hz']])} Hz · {int(s[SI['loop_hz']])} Hz loop")
+                self.live_mode_tag.setText(f"XInput/{int(s[SI['vslot']])}")
+            elif conn:
+                self.status_dot.setStyleSheet(f"color:{GOLD}; font-size:9pt; background:transparent;")
+                self.status.setText(f"Live Preview · XInput/{int(s[SI['slot']])} · {mode} · "
+                                    f"{int(s[SI['in_hz']])} Hz · driver pending")
+                self.live_mode_tag.setText("Preview mode")
+            else:
+                self.status_dot.setStyleSheet(f"color:{WARN}; font-size:9pt; background:transparent;")
+                vtxt = f"virtual XInput/{int(s[SI['vslot']])}" if vigem else "preview mode"
+                self.status.setText(f"Waiting for controller · {vtxt}")
+                self.live_mode_tag.setText(f"XInput/{int(s[SI['vslot']])}" if vigem else "Preview mode")
         else:
-            self.status.setStyleSheet(f"color:{DIM};")
+            self.status_dot.setStyleSheet(f"color:{DIM}; font-size:9pt; background:transparent;")
             self.status.setText("Engine stopped")
+            self.live_mode_tag.setText("Stopped")
+
         b, l = int(s[SI["blocked"]]), int(s[SI["leaks"]])
-        self.stats.setText(f"Snapbacks blocked: {b}     Leaked: {l}  ({100 * l / b:.1f}%)" if b else
-                           "Snapbacks blocked: 0     Leaked: 0")
+        self.stats.setText(f"Snapbacks blocked: {b}  ·  Leaked: {l} ({100 * l / b:.1f}%)" if b else
+                           "Snapbacks blocked: 0  ·  Leaked: 0")
+
         ci = s[SI["ctl_int"]]
         self.lat.setText(f"Engine processing  : {s[SI['lat_proc']]:7.0f} us\n"
                          f"Virtual round-trip : {s[SI['lat_vig']]:7.0f} us (max {s[SI['lat_vig_max']]:.0f})\n"
                          f"Controller interval: {ci:7.2f} ms (min {s[SI['ctl_int_min']]:.2f})  "
                          f"≈ {(1000 / ci if ci else 0):.0f} Hz\n"
                          f"Engine loop        : {int(s[SI['loop_hz']])} Hz")
-        self.update_trainer_ui()
-        self.update_buttons()
-        self.update_home()
-        self.pad.update()
-        if self.notch_editor.isVisible():
-            self.notch_editor.update()
-        self.graph.update()
+
+        # Update only visible/relevant page widgets + dirty-gated PadView/GraphView repaints
+        cur_page = self.stack.currentIndex()
+        if cur_page == self.pages["Home"]:
+            self.update_home()
+        elif cur_page == self.pages["Practice"]:
+            self.update_trainer_ui()
+        elif cur_page == self.pages["Setup"]:
+            self.update_buttons()
+
+        pad_sig = (
+            round(s[SI["rlx"]], 3), round(s[SI["rly"]], 3), round(s[SI["olx"]], 3), round(s[SI["oly"]], 3),
+            round(s[SI["rrx"]], 3), round(s[SI["rry"]], 3), round(s[SI["orx"]], 3), round(s[SI["ory"]], 3),
+            round(s[SI["rlt"]], 2), round(s[SI["rrt"]], 2), round(s[SI["olt"]], 2), round(s[SI["ort"]], 2),
+            int(s[SI["obuttons"]]), self.settings_gen.value, self.trainer.ff_target,
+        )
+        if pad_sig != self._last_pad_sig:
+            self._last_pad_sig = pad_sig
+            self.pad.update()
+            if self.notch_editor.isVisible():
+                self.notch_editor.update()
+
+        cur_hidx = self.hidx.value
+        if cur_hidx != self._last_hist_idx:
+            self._last_hist_idx = cur_hidx
+            self.graph.update()
+
         if self.calib:
             self.polar.update()
 
     # ---------- window ----------
     def build_activation_server(self):
-        """A second launch connects here (named pipe) and asks this window to come forward."""
         from PySide6.QtNetwork import QLocalServer
         self.act_server = QLocalServer(self)
         self.act_server.newConnection.connect(self.on_activate_request)
@@ -2435,7 +2554,7 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
             self.hide()
             self.save_profile()
             if not self.cfg.get("tray_hint_shown"):
-                self.tray.showMessage("Melee Tuner", "Still running in the tray. Right-click the icon to quit.")
+                self.notify("Melee Tuner", "Still running in the system tray. Right-click the icon to quit.")
                 self.cfg["tray_hint_shown"] = True
                 self.save_appcfg()
             return
@@ -2454,7 +2573,7 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
         QApplication.quit()
 
 
-ACTIVATE_PIPE = "MeleeTuner.Activate"   # \\.\pipe\MeleeTuner.Activate
+ACTIVATE_PIPE = "MeleeTuner.Activate"
 
 
 def main(start_hidden=False):
