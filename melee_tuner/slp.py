@@ -1,16 +1,20 @@
-"""Minimal Slippi replay (.slp) reader + technique stats. No dependencies.
+"""Minimal Slippi replay (.slp) reader, technique stats, and Replay Advisor. No dependencies.
 
 Format (Project Slippi SLP spec): UBJSON header "{U\\x03raw[$U#l" + u32 length, then a raw
 event stream. Event 0x35 lists every command's payload size, so newer replays with extra
 fields still parse. All numbers are big-endian.
 
-Stats per player (followers like Nana skipped):
-- Wavedash: KneeBend -> EscapeAir -> LandingFallSpecial. Angle from the stick on the
-  airdodge's first frame. "Flat" = jumped and airdodged from jumpsquat but went airborne
-  (stick Y was inside the deadzone).
-- Waveland: EscapeAir -> LandingFallSpecial without jumpsquat just before.
-- L-cancel: the post-frame L-cancel flag on aerial landing (1 = success, 2 = miss).
-- Stick: share of frames in tilt zone vs smash zone (x axis).
+Verified Melee sources (doldecomp / Project Slippi / SmashWiki):
+- Wavedash: KneeBend (24) -> EscapeAir (236) -> LandingFallSpecial (43). Angle from the stick on
+  the airdodge's first frame. "Flat" = jumped and airdodged from jumpsquat but stayed airborne.
+- Waveland: EscapeAir (236) -> LandingFallSpecial (43) without jumpsquat just before.
+- L-cancel: post-frame L-cancel flag on aerial landing (70..74; 1 = success, 2 = miss).
+- Shield drop vs spotdodge: GuardOn/Guard (178/179) -> Pass (244) vs EscapeN (233) with Y <= -0.55.
+- Fox & Falco specials (char_id 1 & 22, ftFx_SpecialN / ftFx_SpecialS):
+  - 341 (SpecialNStart) / 344 (SpecialAirNStart): Blaster / laser
+  - 347 (SpecialSStart) / 350 (SpecialAirSStart): Illusion / Phantasm (side B)
+  - Side B threshold in ftCo_SpecialAir.c is |x| >= 0.6. An accidental side B typically occurs
+    when |x| crosses 0.6 briefly (<= 6 frames / 100 ms) or snaps across neutral right before B.
 """
 import json
 import math
@@ -19,11 +23,17 @@ import struct
 from collections import Counter
 
 KNEE_BEND, ESCAPE_AIR, LANDING_SPECIAL = 24, 236, 43
+GUARD_ON, GUARD, ESCAPE_N, PASS = 178, 179, 233, 244
 AERIAL_LANDING = range(70, 75)          # LandingAirN/F/B/Hi/Lw
+SPACIE_IDS = (1, 22)                    # internal IDs: Fox (1), Falco (22)
+SPACIE_LASER_STARTS = (341, 344)        # SpecialNStart, SpecialAirNStart
+SPACIE_SIDEB_STARTS = (347, 350)        # SpecialSStart, SpecialAirSStart
+
 CHARS = ["Mario", "Fox", "Captain Falcon", "Donkey Kong", "Kirby", "Bowser", "Link", "Sheik", "Ness",
          "Peach", "Popo", "Nana", "Pikachu", "Samus", "Yoshi", "Jigglypuff", "Mewtwo", "Luigi", "Marth",
          "Zelda", "Young Link", "Dr. Mario", "Falco", "Pichu", "Mr. Game & Watch", "Ganondorf", "Roy"]
 DZ = 0.2875
+SIDE_B_THRESH = 0.6
 
 
 def read_events(path):
@@ -54,6 +64,7 @@ def read_events(path):
 class _P:
     def __init__(self):
         self.char = None
+        self.char_id = None
         self.prev_as = None
         self.knee_frame = -99
         self.ad_frame = None
@@ -62,7 +73,35 @@ class _P:
         self.stick = {}
         self.wd, self.wl, self.flat = [], 0, 0
         self.lc_ok = self.lc_miss = 0
+        self.sd_ok = self.sd_miss = 0
+        self.lasers = self.side_bs = self.accidental_side_bs = 0
+        self.side_b_hold_frames = []
         self.frames = self.tilt = self.smash = 0
+
+
+def _side_b_was_accidental(stick_map, frame):
+    """Inspect up to 18 frames before a Fox/Falco Side-B entry.
+    Returns (is_accidental, hold_frames_past_0_6).
+    """
+    jx, _jy = stick_map.get(frame, stick_map.get(frame - 1, (0.0, 0.0)))
+    side = 1 if jx >= 0 else -1
+    hold = 0
+    for f in range(frame, frame - 18, -1):
+        sx = stick_map.get(f, (0.0, 0.0))[0]
+        if sx * side >= SIDE_B_THRESH:
+            hold += 1
+        else:
+            break
+    # Check if stick crossed from the opposite side within 8 frames (snapback / quick pivot laser)
+    flipped = False
+    for f in range(frame - 1, frame - 10, -1):
+        sx = stick_map.get(f, (0.0, 0.0))[0]
+        if sx * side <= -DZ:
+            flipped = True
+            break
+    # Brief horizontal push (<= 6 frames / 100 ms) or opposite-side flip right before B looks accidental
+    accidental = (hold <= 6) or (flipped and hold <= 10)
+    return accidental, hold
 
 
 def analyze(path):
@@ -90,6 +129,7 @@ def analyze(path):
             state = struct.unpack(">H", p[8:10])[0]
             if pl.char is None and char_id < len(CHARS):
                 pl.char = CHARS[char_id]
+                pl.char_id = char_id
             airborne = p[0x2F] if len(p) > 0x2F else None
             lc = p[0x33] if len(p) > 0x33 else 0
             if state != pl.prev_as:
@@ -111,9 +151,27 @@ def analyze(path):
                         pl.lc_ok += 1
                     elif lc == 2:
                         pl.lc_miss += 1
+                # Shield drop vs spotdodge from shield
+                if pl.prev_as in (GUARD_ON, GUARD):
+                    if state == PASS:
+                        pl.sd_ok += 1
+                    elif state == ESCAPE_N:
+                        _sx, sy = pl.stick.get(frame, pl.stick.get(frame - 1, (0.0, 0.0)))
+                        if sy <= -0.55:
+                            pl.sd_miss += 1
+                # Spacie laser vs accidental Side-B tracking
+                if char_id in SPACIE_IDS:
+                    if state in SPACIE_LASER_STARTS:
+                        pl.lasers += 1
+                    elif state in SPACIE_SIDEB_STARTS:
+                        pl.side_bs += 1
+                        acc, hold = _side_b_was_accidental(pl.stick, frame)
+                        if acc:
+                            pl.accidental_side_bs += 1
+                            pl.side_b_hold_frames.append(hold)
                 if pl.prev_as == ESCAPE_AIR and state != LANDING_SPECIAL and pl.ad_from_knee:
                     pl.ad_from_knee = False
-            # airdodge from jumpsquat that stays airborne for 4+ frames = flat (missed) wavedash
+            # Airdodge from jumpsquat that stays airborne for 4+ frames = flat (missed) wavedash
             if (state == ESCAPE_AIR and pl.ad_from_knee and pl.ad_frame is not None
                     and frame - pl.ad_frame == 4 and airborne):
                 pl.flat += 1
@@ -129,6 +187,8 @@ def summarize(pl):
     wd = pl.wd
     buckets = Counter("max length (<21)" if a < 21 else "medium (21-40)" if a < 40 else "short (40+)" for a in wd)
     lc_total = pl.lc_ok + pl.lc_miss
+    avg_sb_ms = (sum(pl.side_b_hold_frames) / len(pl.side_b_hold_frames) * (1000.0 / 60.0)
+                 if pl.side_b_hold_frames else None)
     return {
         "character": pl.char or "?",
         "frames": pl.frames,
@@ -142,7 +202,103 @@ def summarize(pl):
         "lcancel_rate": 100.0 * pl.lc_ok / lc_total if lc_total else None,
         "tilt_share": 100.0 * pl.tilt / pl.frames if pl.frames else 0,
         "smash_share": 100.0 * pl.smash / pl.frames if pl.frames else 0,
+        "sd_ok": pl.sd_ok,
+        "sd_miss": pl.sd_miss,
+        "lasers": pl.lasers,
+        "side_bs": pl.side_bs,
+        "accidental_side_bs": pl.accidental_side_bs,
+        "accidental_side_b_avg_ms": avg_sb_ms,
     }
+
+
+def advise_replays(agg, S, tourney=False):
+    """Turn aggregated replay metrics into actionable controller & practice recommendations.
+
+    `agg` expects keys: wavedashes, flat_airdodges, wavedash_avg_angle (optional),
+    sd_ok, sd_miss, lasers, side_bs, accidental_side_bs, lcancel_ok, lcancel_total.
+    Returns list of dicts: {id, title, detail, changes, legal}.
+    """
+    recs = []
+    wd = int(agg.get("wavedashes", 0) or 0)
+    flat = int(agg.get("flat_airdodges", 0) or 0)
+    wd_tot = wd + flat
+    avg_ang = agg.get("wavedash_avg_angle")
+
+    if wd_tot >= 5 and flat / wd_tot >= 0.15:
+        pct = 100.0 * flat / wd_tot
+        if S("notch_on") < 0.5 or S("notch_wd") < 0.5:
+            recs.append({
+                "id": "wd_flat_notch",
+                "title": "Enable max-length wavedash notch",
+                "detail": f"{flat} of {wd_tot} wavedashes went flat ({pct:.0f}%) — stick Y stayed inside Melee's 23u deadzone. The 25u wavedash notch guarantees clearance.",
+                "changes": {"notch_on": 1, "notch_wd": 1},
+                "legal": True,
+            })
+        elif S("wd_y") < 27 / 80:
+            nxt = round(min(0.40, S("wd_y") + 1 / 80), 4)
+            recs.append({
+                "id": "wd_flat_bump",
+                "title": "Raise wavedash notch height by 1u",
+                "detail": f"{flat} of {wd_tot} wavedashes still went flat ({pct:.0f}%). Nudging Y to {round(nxt * 80)}u adds margin past the 23u deadzone.",
+                "changes": {"wd_y": nxt},
+                "legal": True,
+            })
+    elif wd >= 8 and avg_ang is not None and avg_ang >= 28.0:
+        if S("notch_on") < 0.5 or S("notch_wd") < 0.5:
+            recs.append({
+                "id": "wd_angle_notch",
+                "title": "Add max-length wavedash notch",
+                "detail": f"Average wavedash angle is {avg_ang:.1f}° (max-length is under 21°). Enabling the 25u wavedash notch extends wavedash distance.",
+                "changes": {"notch_on": 1, "notch_wd": 1},
+                "legal": True,
+            })
+
+    sd_ok = int(agg.get("sd_ok", 0) or 0)
+    sd_miss = int(agg.get("sd_miss", 0) or 0)
+    sd_tot = sd_ok + sd_miss
+    if sd_miss >= 3 and sd_tot > 0 and sd_miss / sd_tot >= 0.25:
+        if S("notch_on") < 0.5 or S("notch_sd") < 0.5:
+            recs.append({
+                "id": "sd_notch",
+                "title": "Enable UCF shield drop notch",
+                "detail": f"{sd_miss} spotdodges out of shield vs {sd_ok} clean shield drops. The -54u notch hits the vanilla and UCF window consistently.",
+                "changes": {"notch_on": 1, "notch_sd": 1},
+                "legal": True,
+            })
+
+    acc_sb = int(agg.get("accidental_side_bs", 0) or 0)
+    side_bs = int(agg.get("side_bs", 0) or 0)
+    lasers = int(agg.get("lasers", 0) or 0)
+    if acc_sb >= 2:
+        changes = {}
+        if S("filter_on") < 0.5:
+            changes["filter_on"] = 1
+        if S("window_ms") < 130:
+            changes["window_ms"] = float(min(150, round(S("window_ms") + 15)))
+        if S("intent") < 0.78:
+            changes["intent"] = round(min(0.80, S("intent") + 0.05), 2)
+        ratio = f"{acc_sb} of {side_bs} side Bs" if side_bs else f"{acc_sb} accidental side Bs"
+        extra = "" if tourney else " For casual/unranked, Laser Assist can also guard neutral B."
+        recs.append({
+            "id": "acc_side_b",
+            "title": "Tighten snapback filter for lasers",
+            "detail": f"Detected {ratio} ({lasers} lasers) with brief horizontal stick or opposite-side flip right before B. Practice the Pivot laser drill or raise the snapback window.{extra}",
+            "changes": changes,
+            "legal": True,
+        })
+
+    lc_ok = int(agg.get("lcancel_ok", 0) or 0)
+    lc_tot = int(agg.get("lcancel_total", 0) or 0)
+    if lc_tot >= 10 and (lc_ok / lc_tot) < 0.75:
+        recs.append({
+            "id": "lcancel_practice",
+            "title": "Run the L-cancel rhythm drill",
+            "detail": f"L-cancel rate is {100.0 * lc_ok / lc_tot:.0f}% ({lc_ok}/{lc_tot}). Try light-pressing L/R (or Z) to avoid the 40-frame digital tech lockout.",
+            "changes": {},
+            "legal": True,
+        })
+
+    return recs
 
 
 def recent_replays(folder, limit=30):
@@ -213,37 +369,68 @@ def week_of(t):
 
 class ReplayStats:
     """Cache of my own numbers per replay file, so each one is read only once."""
-    FIELDS = ("wavedashes", "flat_airdodges", "wavelands", "lcancel_ok", "lcancel_total", "frames")
+    FIELDS = ("wavedashes", "flat_airdodges", "wavelands", "lcancel_ok", "lcancel_total",
+              "frames", "sd_ok", "sd_miss", "lasers", "side_bs", "accidental_side_bs")
 
     def __init__(self, path):
         self.path = path
+        self.reload()
+
+    def reload(self):
         try:
-            with open(path, encoding="utf-8") as f:
+            with open(self.path, encoding="utf-8") as f:
                 self.games = json.load(f)
         except (OSError, ValueError):
             self.games = {}
 
     def scan(self, files, code, now=None):
-        """Read replays not seen yet. Returns how many were added."""
+        """Read replays not seen yet (or older schema missing new fields). Returns how many were added."""
         import time
-        now, n = now or time.time(), 0
+        now, n = (time.time() if now is None else now), 0
         for f in files:
             key = os.path.basename(f)
             try:
                 mt = os.path.getmtime(f)
-                if key in self.games or now - mt < 20:       # the newest may still be recording
+                prev = self.games.get(key)
+                if prev is not None and all(k in prev for k in self.FIELDS):
+                    continue
+                if key in self.games and prev is None and code is None:
+                    continue
+                if now - mt < 20:       # the newest may still be recording
                     continue
                 port = my_port(game_start(f), code)
                 r = analyze(f).get(port) if port else None
             except (OSError, ValueError, KeyError, IndexError, struct.error):
                 r = None
                 mt = now
-            self.games[key] = dict({k: r[k] for k in self.FIELDS}, t=mt, char=r["character"]) if r else None
+            self.games[key] = dict({k: r[k] for k in self.FIELDS}, t=mt, char=r["character"],
+                                   wavedash_avg_angle=r["wavedash_avg_angle"]) if r else None
             n += 1
         if n:
             with open(self.path, "w", encoding="utf-8") as f:
                 json.dump(self.games, f)
         return n
+
+    def aggregate_recent(self, limit=30):
+        """Aggregate stats across the most recent valid games for the Replay Advisor."""
+        valid = [g for g in self.games.values() if isinstance(g, dict)]
+        valid.sort(key=lambda g: g.get("t", 0), reverse=True)
+        recent = valid[:limit]
+        agg = Counter()
+        ang_sum = 0.0
+        ang_w = 0
+        for g in recent:
+            for k in self.FIELDS:
+                agg[k] += int(g.get(k, 0) or 0)
+            wd = int(g.get("wavedashes", 0) or 0)
+            ang = g.get("wavedash_avg_angle")
+            if wd and ang is not None:
+                ang_sum += float(ang) * wd
+                ang_w += wd
+        out = dict(agg)
+        out["games"] = len(recent)
+        out["wavedash_avg_angle"] = (ang_sum / ang_w) if ang_w else None
+        return out
 
     def weekly(self):
         """{"L-cancel": [(week, %, n)], "Wavedash": [...]}"""
@@ -251,7 +438,7 @@ class ReplayStats:
         for g in self.games.values():
             if g:
                 a = agg.setdefault(week_of(g["t"]), Counter())
-                a.update({k: g[k] for k in self.FIELDS})
+                a.update({k: int(g.get(k, 0) or 0) for k in self.FIELDS})
                 a["games"] += 1
         out = {"L-cancel": [], "Wavedash": []}
         for w in sorted(agg):

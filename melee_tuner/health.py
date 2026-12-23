@@ -29,6 +29,7 @@ class StickHealth:
         self.rests = []
         self.reach = [0.0] * SECTORS
         self.dirty = False
+        self._cur_day = None
 
     def update(self, x, y):
         mag = math.hypot(x, y)
@@ -52,7 +53,7 @@ class StickHealth:
         d = self.days.setdefault(day, {"rests": [], "reach": [0.0] * SECTORS})
         d["rests"] = (d["rests"] + [round(r, 4) for r in self.rests])[-200:]
         d["reach"] = [round(max(a, b), 3) for a, b in zip(d["reach"], self.reach)]
-        self.rests, self.dirty = [], False
+        self.rests, self.reach, self.dirty = [], [0.0] * SECTORS, False
         with open(self.path, "w", encoding="utf-8") as f:
             json.dump(self.days, f)
         return True
@@ -97,8 +98,14 @@ class StickHealth:
 
 # ---------------------------------------------------------------- snapback advice
 LEAK = re.compile(r"\[leak\] .* on (\w+): peak ([+-][\d.]+), (\d+)ms after release, lasted (\d+)ms \(release took (\d+)ms\)")
-FILTER_CHANGE = re.compile(r"\[change\] (?:Undo: .*)?(?:Snapback f|Rebound block|Intent threshold|Fast-release)"
-                           r"|\[ok\] Setup complete|\[info\] Settings reset|\[change\] Calibration applied")
+FILTER_CHANGE = re.compile(
+    r"\[change\] (?:Undo: .*)?(?:Snapback f|Rebound block|Intent threshold|Fast-release)"
+    r"|\[change\] Hotkey: Snapback filter"
+    r"|\[change\] (?:Settings restored|Imported profile|Controller preset)"
+    r"|\[ok\] (?:Setup complete|Profile active:)"
+    r"|\[info\] (?:Settings reset|Profile loaded)"
+    r"|\[change\] Calibration applied"
+)
 REBOUND_MS = 15      # a real spring rebound is this short; longer ones are most likely your thumb
 
 

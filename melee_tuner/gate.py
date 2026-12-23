@@ -7,6 +7,7 @@ mengikuti bentuk gate yang dipilih:
   2 = kotak
 Koordinat Melee: 1 unit = 1/80. Diagonal penuh oktagon GC OEM ~ (56/80, 56/80).
 """
+from functools import lru_cache
 import math
 
 GATE_CIRCLE, GATE_OCTAGON, GATE_SQUARE = 0, 1, 2
@@ -15,7 +16,8 @@ GATE_NAMES = ["Circle", "GameCube octagon", "Square"]
 OCT_DIAG = 56 / 80  # komponen x/y sudut diagonal oktagon (0.70)
 
 
-def _octagon_vertices(diag=OCT_DIAG):
+@lru_cache(maxsize=32)
+def _octagon_edges(diag=OCT_DIAG):
     pts = []
     for i in range(8):
         a = math.radians(i * 45)
@@ -23,18 +25,15 @@ def _octagon_vertices(diag=OCT_DIAG):
             pts.append((round(math.cos(a)), round(math.sin(a))))
         else:
             pts.append((math.copysign(diag, math.cos(a)), math.copysign(diag, math.sin(a))))
-    return pts
+    return tuple((pts[i][0], pts[i][1], pts[(i + 1) % 8][0] - pts[i][0], pts[(i + 1) % 8][1] - pts[i][1])
+                 for i in range(8))
 
 
-def _ray_polygon(theta, verts):
-    """Jarak dari pusat ke tepi poligon di arah theta."""
+def _ray_polygon(theta, edges):
+    """Distance from center to polygon rim along angle theta."""
     dx, dy = math.cos(theta), math.sin(theta)
     best = None
-    n = len(verts)
-    for i in range(n):
-        x1, y1 = verts[i]
-        x2, y2 = verts[(i + 1) % n]
-        ex, ey = x2 - x1, y2 - y1
+    for x1, y1, ex, ey in edges:
         den = dx * ey - dy * ex
         if abs(den) < 1e-12:
             continue
@@ -47,7 +46,7 @@ def _ray_polygon(theta, verts):
 
 def gate_radius(theta, mode, diag=OCT_DIAG):
     if mode == GATE_OCTAGON:
-        return _ray_polygon(theta, _octagon_vertices(diag))
+        return _ray_polygon(theta, _octagon_edges(diag))
     if mode == GATE_SQUARE:
         return 1.0 / max(abs(math.cos(theta)), abs(math.sin(theta)))
     return 1.0
