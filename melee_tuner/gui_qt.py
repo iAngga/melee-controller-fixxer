@@ -557,6 +557,7 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
             ok, msg = driver.install_vigem(
                 ROOT, cache_dir,
                 progress_cb=lambda pct, txt: self.driverProgress.emit(pct, txt),
+                force=True,
             )
             self.driverFinished.emit(ok, msg)
 
@@ -614,8 +615,14 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
             self.rd_drv_lbl.setText(f"ViGEmBus ready · Virtual XInput/{vslot}" if vslot >= 0 else "ViGEmBus installed · Starting virtual pad")
             self.rd_drv_btn.hide()
         else:
+            broken = driver.vigem_service_broken()
             self.rd_drv_dot.setStyleSheet(f"color:{GOLD}; font-size:8pt;")
-            self.rd_drv_lbl.setText("Not installed yet — Live Preview is active, click below to enable Slippi output")
+            self.rd_drv_lbl.setText(
+                "Old or broken ViGEmBus detected (bus device missing) — click below to repair/upgrade to v1.22.0"
+                if broken else
+                "Not installed yet — Live Preview is active, click below to enable Slippi output"
+            )
+            self.rd_drv_btn.setText("Repair ViGEmBus" if broken else "Install ViGEmBus")
             self.rd_drv_btn.show()
 
         # Step 2: Controller
@@ -850,8 +857,11 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
                 self.hw_detected_lbl.setText("No USB/HID gamepad detected yet — plug in your controller or choose a preset manually")
         if hasattr(self, "hw_drv_lbl") and not self._drv_installing:
             if self._vigem_cached:
-                self.hw_drv_lbl.setText(f"ViGEmBus driver is installed (target v{driver.VIGEM_VERSION})")
+                self.hw_drv_lbl.setText(f"ViGEmBus bus driver is active and responding (target v{driver.VIGEM_VERSION})")
                 self.hw_drv_btn.setText("Reinstall ViGEmBus")
+            elif driver.vigem_service_broken():
+                self.hw_drv_lbl.setText("ViGEmBus service exists, but its virtual bus device is missing or outdated (e.g. v1.17). Click Repair ViGEmBus to upgrade to v1.22.0.")
+                self.hw_drv_btn.setText("Repair ViGEmBus")
             else:
                 self.hw_drv_lbl.setText("ViGEmBus is not installed — click Install ViGEmBus for automatic verified download and setup")
                 self.hw_drv_btn.setText("Install ViGEmBus")

@@ -67,6 +67,19 @@ Filename: "{app}\{#AppExeName}"; Description: "Launch {#AppName}"; Flags: nowait
 
 [Code]
 function NeedsViGEmBus: Boolean;
+var
+  VerMS, VerLS: Cardinal;
+  SysPath: String;
 begin
-  Result := not RegKeyExists(HKEY_LOCAL_MACHINE, 'SYSTEM\CurrentControlSet\Services\ViGEmBus');
+  SysPath := ExpandConstant('{sys}\drivers\ViGEmBus.sys');
+  if not RegKeyExists(HKEY_LOCAL_MACHINE, 'SYSTEM\CurrentControlSet\Services\ViGEmBus') then
+  begin
+    Result := True;
+    Exit;
+  end;
+  // Upgrade old/broken pre-1.22 ViGEmBus drivers (e.g. v1.17 without PnP bus)
+  if GetVersionNumbers(SysPath, VerMS, VerLS) then
+    Result := (VerMS < $00010016)
+  else
+    Result := True;
 end;

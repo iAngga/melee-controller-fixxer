@@ -1,12 +1,14 @@
-"""Windows driver helpers: detect and install ViGEmBus (virtual Xbox 360 pad) and detect HidHide.
+"""Windows driver helpers: detect, verify, and install/repair ViGEmBus and detect HidHide.
 
-All checks use the Windows Registry first (<1 ms, zero subprocesses) and gracefully return False
-on non-Windows platforms. Downloads verify SHA-256 against the official Nefarius release before
-launching elevated UAC setup.
+Uses live ViGEmClient.dll bus probing (`vigem_connect`) so broken/orphaned ViGEmBus installs
+(service key present without a working PnP bus device) are accurately flagged for repair instead
+of showing a false-positive "ready" status. Downloads verify SHA-256 against official Nefarius v1.22.0.
 """
 import ctypes
 import hashlib
+import importlib.util
 import os
+import platform
 import subprocess
 import sys
 import time
@@ -23,6 +25,9 @@ VIGEM_SHA256 = "89220a7865076b342892f98865f3499fb7c4cfd673159e89d352c360fd014c6a
 VIGEM_RELEASES_PAGE = "https://github.com/nefarius/ViGEmBus/releases"
 HIDHIDE_RELEASES_PAGE = "https://github.com/nefarius/HidHide/releases"
 
+VIGEM_ERROR_NONE = 0x20000000
+_VIGEM_DLL = None
+
 
 def _service_reg_exists(service_name):
     """Fast (<1 ms) registry check for a Windows kernel driver service."""
@@ -36,8 +41,68 @@ def _service_reg_exists(service_name):
         return False
 
 
+def _load_vigem_dll():
+    """Load ViGEmClient.dll directly without importing vgamepad.__init__ (which raises on missing bus)."""
+    global _VIGEM_DLL
+    if _VIGEM_DLL is not None:
+        return _VIGEM_DLL
+    if sys.platform != "win32":
+        return None
+    try:
+        spec = importlib.util.find_spec("vgamepad")
+        if not spec or not spec.origin:
+            return None
+        arch = "x64" if platform.architecture()[0] == "64bit" else "x86"
+        dll_path = os.path.join(os.path.dirname(spec.origin), "win", "vigem", "client", arch, "ViGEmClient.dll")
+        if not os.path.isfile(dll_path):
+            return None
+        dll = ctypes.CDLL(dll_path)
+        dll.vigem_alloc.argtypes = ()
+        dll.vigem_alloc.restype = ctypes.c_void_p
+        dll.vigem_connect.argtypes = (ctypes.c_void_p,)
+        dll.vigem_connect.restype = ctypes.c_uint
+        dll.vigem_disconnect.argtypes = (ctypes.c_void_p,)
+        dll.vigem_disconnect.restype = None
+        dll.vigem_free.argtypes = (ctypes.c_void_p,)
+        dll.vigem_free.restype = None
+        _VIGEM_DLL = dll
+        return dll
+    except OSError:
+        return None
+
+
+def vigem_bus_ready():
+    """Probe the live ViGEmBus PnP bus via ViGEmClient.dll (<2 ms, creates no virtual pad).
+    Returns True if vigem_connect succeeds, False if bus is missing/broken, None if DLL unavailable.
+    """
+    dll = _load_vigem_dll()
+    if dll is None:
+        return None
+    client = dll.vigem_alloc()
+    if not client:
+        return False
+    try:
+        err = dll.vigem_connect(client)
+        if err == VIGEM_ERROR_NONE:
+            dll.vigem_disconnect(client)
+            return True
+        return False
+    finally:
+        dll.vigem_free(client)
+
+
+def vigem_service_broken():
+    """True if Windows has a ViGEmBus service/registry entry (e.g. old v1.17) but the PnP bus device does not respond."""
+    if not _service_reg_exists("ViGEmBus"):
+        return False
+    return vigem_bus_ready() is False
+
+
 def vigem_installed():
-    """Return True if the ViGEmBus virtual controller driver is installed."""
+    """Return True only when ViGEmBus is genuinely reachable (not an orphaned/broken registry entry)."""
+    live = vigem_bus_ready()
+    if live is not None:
+        return live
     if _service_reg_exists("ViGEmBus"):
         return True
     if sys.platform != "win32":
@@ -186,10 +251,10 @@ def run_elevated_installer(exe_path, args="/quiet /norestart"):
             k32.CloseHandle(sei.hProcess)
 
 
-def install_vigem(root_dir, cache_dir, progress_cb=None):
-    """End-to-end 1-click ViGEmBus install. Returns (ok, message)."""
-    if vigem_installed():
-        return True, "Virtual controller driver is already installed"
+def install_vigem(root_dir, cache_dir, progress_cb=None, force=False):
+    """End-to-end 1-click ViGEmBus install or repair. Returns (ok, message)."""
+    if not force and vigem_installed():
+        return True, "Virtual controller driver is already installed and responding"
 
     try:
         exe = find_bundled_installer(root_dir)
@@ -204,27 +269,26 @@ def install_vigem(root_dir, cache_dir, progress_cb=None):
         return False, str(e)
 
     if progress_cb:
-        progress_cb(100, "Approve Windows permission prompt to install driver")
+        progress_cb(100, "Approve Windows permission prompt to install or repair ViGEmBus")
     try:
         rc = run_elevated_installer(exe, "/quiet /norestart")
         if rc == -1223:
             return False, "Installation canceled at the Windows permission prompt"
-        if rc != 0 and not vigem_installed():
-            # Some systems prefer the interactive setup UI when silent returns non-zero
+        if not vigem_installed():
+            # Silent mode can skip repair if an older v1.17 entry exists; open interactive wizard so repair/upgrade succeeds
             if progress_cb:
-                progress_cb(100, "Opening interactive ViGEmBus setup")
+                progress_cb(100, "Opening ViGEmBus setup wizard to complete repair")
             rc = run_elevated_installer(exe, "")
             if rc == -1223:
                 return False, "Installation canceled at the Windows permission prompt"
     except OSError as e:
         return False, str(e)
 
-    # Give Windows PnP / service manager a moment to register the bus
-    for _ in range(10):
+    for _ in range(12):
         if vigem_installed():
-            return True, "ViGEmBus driver installed and ready"
+            return True, "ViGEmBus v1.22.0 driver installed and responding"
         time.sleep(0.3)
 
     if rc in (3010, 1641):  # ERROR_SUCCESS_REBOOT_REQUIRED
         return False, "Driver installed, but Windows requires a restart before the virtual controller can start"
-    return False, "Installer finished, but ViGEmBus was not detected yet. Try restarting your PC if needed."
+    return False, "Installer finished, but the ViGEmBus virtual bus is still not responding. Restart Windows or run Repair in ViGEmBus setup."

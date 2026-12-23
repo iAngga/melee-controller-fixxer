@@ -254,9 +254,16 @@ class SetupWizard(QDialog):
         s = self.m.state
         if self.step == 0:
             vigem = bool(s[SI["vigem_ok"]]) or driver.vigem_installed()
+            broken = (not vigem) and driver.vigem_service_broken()
             self.drv_btn.setVisible(not vigem)
+            self.drv_btn.setText("Repair / upgrade ViGEmBus to v1.22.0" if broken else "Install virtual controller driver (ViGEmBus)")
             if vigem:
                 self.drv_lbl.setText(f"<span style='color:{T.OK}; font-weight:600'>Virtual driver (ViGEmBus) ready</span>")
+            elif broken:
+                self.drv_lbl.setText(
+                    f"<span style='color:{T.GOLD}; font-weight:600'>ViGEmBus driver needs repair (bus device missing)</span><br>"
+                    f"<span style='color:{T.FG_SEC}'>An older or broken ViGEmBus service was found without a working virtual bus. Click below to upgrade to v1.22.0.</span>"
+                )
             else:
                 self.drv_lbl.setText(
                     f"<span style='color:{T.GOLD}; font-weight:600'>Virtual driver (ViGEmBus) not installed yet</span><br>"
