@@ -655,6 +655,11 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
             self.rd_dol_lbl.setText("Slippi config not found yet — open Slippi once or browse folder")
             self.rd_dol_btn.setText("Locate Dolphin")
             self.rd_dol_btn.show()
+        elif dcode == "needs_tuning":
+            self.rd_dol_dot.setStyleSheet(f"color:{GOLD}; font-size:8pt;")
+            self.rd_dol_lbl.setText(f"Port {port} uses XInput/{vslot}, but Dolphin still has {dcur} (want Radius 63, DZ 0) — close Dolphin and click below")
+            self.rd_dol_btn.setText("Apply ideal values")
+            self.rd_dol_btn.show()
         else:
             self.rd_dol_dot.setStyleSheet(f"color:{GOLD}; font-size:8pt;")
             self.rd_dol_lbl.setText(f"Port {port} currently uses {dcur or 'none'} — sync to XInput/{vslot}")
@@ -1920,7 +1925,9 @@ class Main(GameMixin, StickMixin, ControllerMixin, SafetyMixin, QMainWindow):
         if not path:
             return self.dol_msg("No Dolphin config found — click Browse folder to pick your Slippi directory", WARN)
         if dolphin.dolphin_running():
-            return self.dol_msg("Remap saved. Close Slippi Dolphin first, then click Apply again to update GCPadNew.ini", WARN)
+            msg = "Remap saved. Close Slippi Dolphin first, then click Apply again to update GCPadNew.ini"
+            self.add_log("warn", msg)
+            return self.dol_msg(msg, WARN)
         vslot = int(self.state[SI["vslot"]])
         if vslot < 0:
             return self.dol_msg("Remap saved. Install ViGEmBus and start the virtual controller first, then click Apply", WARN)

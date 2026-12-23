@@ -107,6 +107,11 @@ class DolphinDiscoveryTests(unittest.TestCase):
             self.assertEqual(code2, "mismatch")
             code3, _ = dolphin.port_status(ini, 1, -1)
             self.assertEqual(code3, "no_virtual_pad")
+            # Device synced but Radius 100 / Dead Zone 8 must report needs_tuning, not ready
+            dolphin.apply(ini, 1, {"Main Stick/Radius": "100.0", "Main Stick/Dead Zone": "8.0"}, os.path.join(td, "bk"))
+            code4, detail4 = dolphin.port_status(ini, 1, 1)
+            self.assertEqual(code4, "needs_tuning")
+            self.assertIn("100", detail4)
 
 
 class ReplayAdvisorAndSideBTests(unittest.TestCase):

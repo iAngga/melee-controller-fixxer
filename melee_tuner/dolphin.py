@@ -213,30 +213,56 @@ def restore(path, backup):
     shutil.copy2(backup, path)
 
 
-def read_device(path, port):
-    """Device string of [GCPad{port}] or None."""
+def read_section(path, port):
+    """Return dict of key -> value inside [GCPad{port}], or {} if missing."""
     if not path or not os.path.exists(path):
-        return None
-    sec = None
+        return {}
+    sec, target = None, f"GCPad{int(port)}"
+    out = {}
     with open(path, encoding="utf-8") as f:
         for line in f:
             s = line.strip()
             if s.startswith("[") and s.endswith("]"):
                 sec = s[1:-1]
-            elif sec == f"GCPad{int(port)}" and s.split("=", 1)[0].strip() == "Device":
-                return s.split("=", 1)[1].strip()
-    return None
+            elif sec == target and "=" in s:
+                k, v = s.split("=", 1)
+                out[k.strip()] = v.strip()
+    return out
+
+
+def read_device(path, port):
+    """Device string of [GCPad{port}] or None."""
+    return read_section(path, port).get("Device")
+
+
+def _fval(sec, key, default):
+    try:
+        return float(sec[key])
+    except (KeyError, ValueError):
+        return default
 
 
 def port_status(path, port, vslot):
-    """Return (code, current_device) where code is ready / mismatch / missing_config / no_virtual_pad."""
+    """Return (code, current_device) where code is:
+    ready / needs_tuning / mismatch / missing_config / no_virtual_pad.
+    """
     if not path:
         return "missing_config", None
-    cur = read_device(path, port)
+    sec = read_section(path, port)
+    cur = sec.get("Device")
     if vslot < 0:
         return "no_virtual_pad", cur
     want = f"XInput/{int(vslot)}/Gamepad"
-    return ("ready", cur) if cur == want else ("mismatch", cur)
+    if cur != want:
+        return "mismatch", cur
+    # Check that Dolphin is not left at default Radius 100 / non-zero Dead Zone (which overshoots the octagon)
+    rad = _fval(sec, "Main Stick/Radius", 100.0)
+    crad = _fval(sec, "C-Stick/Radius", 100.0)
+    dz = _fval(sec, "Main Stick/Dead Zone", 0.0)
+    cdz = _fval(sec, "C-Stick/Dead Zone", 0.0)
+    if abs(rad - IDEAL_RADIUS) > 5.0 or abs(crad - IDEAL_RADIUS) > 5.0 or dz > 0.5 or cdz > 0.5:
+        return "needs_tuning", f"Radius {rad:.0f}/{crad:.0f}, DZ {dz:.0f}/{cdz:.0f}"
+    return "ready", cur
 
 
 def sync_device(path, port, vslot, backup_dir):
