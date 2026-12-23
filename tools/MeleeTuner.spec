@@ -5,12 +5,21 @@ Excludes unused PySide6/Qt modules, QML/WebEngine/PDF/Multimedia stacks, and hea
 translations to minimize download size and speed up cold launch on clean Windows PCs.
 """
 import os
-from PyInstaller.utils.hooks import collect_all
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
 
 ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))
 ICON = os.path.join(ROOT, "build", "app.ico")
 
-vg_datas, vg_bins, vg_hidden = collect_all("vgamepad")
+# Collect vgamepad files & ViGEmClient.dll without importing vgamepad (avoids VIGEM_ERROR_BUS_NOT_FOUND on build hosts)
+vg_datas = collect_data_files("vgamepad", include_py_files=True)
+vg_bins = collect_dynamic_libs("vgamepad")
+vg_hidden = [
+    "vgamepad",
+    "vgamepad.api",
+    "vgamepad.win",
+    "vgamepad.win.vigem_client",
+    "vgamepad.win.virtual_gamepad",
+]
 
 EXCLUDES = [
     # Heavy unused PySide6 modules
