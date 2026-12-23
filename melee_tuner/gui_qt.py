@@ -45,11 +45,30 @@ QSS = T.QSS
 shine_pixmap = icons.shine_pixmap
 app_icon = icons.app_icon
 
-# A release build (PyInstaller) keeps data/ next to the exe
+# Portable zip & source keep data/ next to the exe; Program Files installs automatically store data in %APPDATA%\Melee Tuner
 ROOT = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DATA = os.path.join(ROOT, "data")
+
+
+def _resolve_base(root):
+    if os.path.exists(os.path.join(root, "portable.flag")):
+        return root
+    try:
+        probe = os.path.join(root, "data")
+        os.makedirs(probe, exist_ok=True)
+        tf = os.path.join(probe, ".write_test")
+        with open(tf, "w", encoding="utf-8") as f:
+            f.write("")
+        os.remove(tf)
+        return root
+    except OSError:
+        appdata = os.environ.get("APPDATA") or os.path.expanduser("~")
+        return os.path.join(appdata, "Melee Tuner")
+
+
+BASE = _resolve_base(ROOT)
+DATA = os.path.join(BASE, "data")
 LOGDIR = os.path.join(DATA, "logs")
-EXPORTS = os.path.join(ROOT, "exports")
+EXPORTS = os.path.join(BASE, "exports")
 PROFILE = os.path.join(DATA, "profile.json")
 APPCFG = os.path.join(DATA, "app.json")
 LOGFILE = os.path.join(LOGDIR, "tuner.log")

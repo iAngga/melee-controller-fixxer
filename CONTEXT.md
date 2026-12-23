@@ -1,65 +1,49 @@
 # Melee Tuner: project context
 
-_Last updated 2026-12-18._
+_Last updated 2026-12-23._
 
 ## What this is
-A Windows app for playing Super Smash Bros. Melee on Slippi with an **8BitDo Ultimate 2C** (VID 2DC8 / PID 310A, XInput, wired or 2.4G dongle).
+A Windows app for playing Super Smash Bros. Melee on Slippi with XInput controllers (tested on the **8BitDo Ultimate 2C** VID 2DC8 / PID 310A, plus presets for Xbox Series/One, Hall-effect pads, DualSense/DS4 via XInput bridge, and generic XInput).
 
-The app reads the real pad through XInput, then fixes and shapes the input. It sends the result to Dolphin as a virtual Xbox 360 pad through ViGEm, using the `vgamepad` package. In Dolphin, port 1 points at the virtual pad (`XInput/1/Gamepad`), with radius 63 and dead zone 0.
+The app reads the real pad through XInput, filters and shapes the stick in exact Melee `1/80` units, and sends the result to Dolphin as a virtual Xbox 360 pad through ViGEm (`vgamepad`). If ViGEmBus is not installed yet on a clean PC, the engine automatically runs in **Live Preview mode** while offering a 1-click SHA-256 verified ViGEmBus installer right on Home.
 
-The owner speaks Indonesian. The UI is in technical English.
+The owner speaks Indonesian. The UI is in plain, Melee-precise English.
 
 ## How it is built
-- **Engine** (`melee_tuner/engine.py`): a separate process that loops at about 1650 Hz. It shares memory with the GUI through `multiprocessing.Array`: settings, state, a 2-second history at 1 ms, and remap. A queue carries events back. The engine exits on its own if the GUI dies.
-- **GUI** (`gui_qt.py`, PySide6): the main window, plus mixins in `ui_safety.py`, `ui_controller.py`, `ui_stick.py` and `ui_game.py`. `gui.py` is a tkinter fallback.
-- **Launch**:
-  - `Melee Tuner.pyw` runs through `bin/MeleeTuner.exe`, a renamed `pythonw` copy built by `tools/build_exe.py`, so Task Manager shows "Melee Tuner".
-  - Only one instance runs at a time. Opening it again brings the existing window forward over the named pipe `MeleeTuner.Activate`.
-  - Shortcuts are made by `tools/make_shortcut.ps1`.
-- **Release**: `.github/workflows/release.yml` builds a PyInstaller folder on a `v*` tag and publishes a zip on GitHub Releases with notes from `CHANGELOG.md`. When frozen, `ROOT` is the exe folder, `multiprocessing.freeze_support()` runs first in `Melee Tuner.pyw`, and the reconnect probe runs as `MeleeTuner.exe --xinput-probe`.
-- **Input pipeline**, in order: snapback filter → center deadzone and cardinal snap → reach gain → gate shape → notches → laser assist → remap, light-shield button and macros → hotkey mask.
+- **Engine** (`melee_tuner/engine.py`): Separate high-priority process at ~1650 Hz. Pre-bound integer setting indices (`SIDX`) + `settings_gen` counter for zero-allocation hot loop, non-blocking ViGEm round-trip probe, cached octagon polygon edges (`gate.py`), and automatic fallback to Live Preview mode (`vigem_ok=0`) when ViGEmBus is absent.
+- **GUI** (PySide6 Hardware Instrument design system — Unslop Graphite ramp):
+  - `melee_tuner/theme.py`: Graphite tokens, QSS, and interactive `GLOSSARY` tooltips.
+  - `melee_tuner/icons.py`: Pure `QPainter` 16×16 stroke-1.5 line icons + flat geometric Shine mark (zero `QtSvg` DLL overhead).
+  - `melee_tuner/widgets.py`: Shared widgets + non-overlapping `PadView`, pixel-sampled `GraphView`, `PolarView`, `HistoryChart`.
+  - `melee_tuner/gui_qt.py` + mixins `ui_safety.py`, `ui_controller.py`, `ui_stick.py`, `ui_game.py` + `wizard.py` + `overlay.py`.
+  - GUI throttles repaints when Slippi Dolphin is in focus (`playing and not isActiveWindow()`) and uses native `QSystemTrayIcon.showMessage()` instead of PowerShell toast subprocesses.
+- **Zero-dependency onboarding & drivers**:
+  - `melee_tuner/driver.py`: Registry ViGEmBus & HidHide checks (<1 ms), bundled/downloaded official Nefarius v1.22.0 SHA-256 verification, UAC elevated install + hot engine restart.
+  - `melee_tuner/controllers.py`: Windows Raw Input USB VID/PID hardware identification + controller family starter presets + double-input advice.
+  - `melee_tuner/audio.py`: Synthesized pure-Python PCM WAV cues via `winsound.SND_MEMORY | SND_ASYNC`.
+  - `melee_tuner/dolphin.py`: Auto-detects standard Slippi/Dolphin configs, Slippi Launcher `Settings` custom paths, and manual folder browse + `port_status()`.
+- **Packaging & Release**:
+  - `tools/MeleeTuner.spec`: Slim PyInstaller spec excluding unused Qt modules & translations.
+  - `tools/MeleeTuner.iss`: One-click Inno Setup 6 Windows installer that checks/installs ViGEmBus automatically.
+  - `tools/build_release.py`: Local & CI build orchestrator (`--portable`, `--installer`, `--all`).
+  - Writable base resolver in `Melee Tuner.pyw` and `gui_qt.py`: portable builds keep `data/` next to the exe (`portable.flag`); `Program Files` installs store data in `%APPDATA%\Melee Tuner`.
+  - `.github/workflows/release.yml`: Publishes BOTH `MeleeTuner-Setup.exe` and `MeleeTuner-Portable-windows.zip`.
 
-## Features (all present)
-- **Snapback filter** (`snapback_filter.py`):
-  - Blocks rebounds on the opposite side, including the swing back, for a time window after a fast release.
-  - A full flick (above the intent threshold) passes at once.
-  - A value held far out for 12 ms or more counts as deliberate.
-  - `LeakDetector` judges leaks by the shape of the rebound.
-- **Gate and notches** (`gate.py`):
-  - Notches are angle-only and keep the stick distance.
-  - Notches with an exact target: max wavedash (Y 25u), min wavedash (X 25u), shield drop (Y 54u, the UCF value), and steep firefox (X 25u, about 70°).
-  - Plain-angle notches: low firefox and a custom angle.
-  - Several presets.
-- **Laser assist** (`laser.py`, Falco/Fox):
-  - Caps X under the side-B threshold (0.6) for 50 ms around a B press.
-  - Side B still comes out when the stick is held fully for at least 0.3 s, or when LB is held.
-  - This is not tournament legal.
-- **Remap** uses GameCube names. Dolphin's face layout is A=A, B=X, X=Y, Y=B. Press-to-remap, a light-shield button and custom Back+button hotkeys are included.
-- **Character profiles**:
-  - Profiles switch automatically to the character picked in Slippi. The player is found by the connect code that appears most often in the replays.
-  - Share as a file or an `MT1:` code.
-  - Tournament mode can be turned on and off, and off restores the previous settings.
-- **Settings history** with diff and restore. One-file backup as a zip. A play-session summary is shown when Dolphin closes.
-- **Practice**:
-  - Trainer drills: wavedash, shield drop, tilt/smash, dashback, pivot laser and firefox angle. Nothing counts until "Start practice" is pressed.
-  - Replay analysis (`slp.py`) with a weekly trend. The replay folder is found automatically from Slippi's `Dolphin.ini`.
-- **Controller care**: calibration wizard, snapback tuner, button test with double-click detection, stick health (drift and reach per day), snapback advice from the log, and a visual notch editor.
-- **Dolphin**: writes `GCPadNew.ini` with a backup, and keeps the Device line in sync with the virtual slot.
-- **Other**:
-  - Overlay with chosen items, size, opacity and input history. OBS input display at `127.0.0.1:8765`.
-  - Responsive layout down to 640×420. Scrolling never changes a slider.
-  - Reconnect watchdog. Close to the taskbar. Ruleset check.
+## Features
+- **Setup Readiness & Multi-Controller**: 1-click Setup checklist on Home, hardware auto-detection, controller presets, 1-click ViGEmBus install, HidHide status.
+- **Snapback filter & Gate/Notches**: Rebound filter + LeakDetector + 10/20-flick tuner + post-game advisor + GC octagon/square/circle gate + visual notch editor (4-quadrant custom indicator).
+- **Melee Lab Practice & Replay Advisor**:
+  - 8 60 Hz drills: Wavedash, Shield drop, Dashback, **L-cancel** (light press vs 40f tech lockout), **Ledgedash** (drop->jump, jump->AD, 23u check), Pivot laser, Firefox angle, Tilt/smash.
+  - Daily practice targets with live progress bars.
+  - Slippi `.slp` Replay Advisor + Fox/Falco accidental Side-B report (verified states `341/344` laser vs `347/350` Side-B, `178/179 -> 244/233` shield drop vs spotdodge) with 1-click legal fixes.
+- **Tournament safety & QoL**: Tournament mode (strictly enforced across Simple & Pro controls), **Settings Lock** (freezes sliders/presets/notches/hotkeys), synthesized audio cues, character auto-switch (async connect-code lookup), settings history, single-zip backup, OBS display, Graphite HUD overlay.
 
 ## Facts that were checked
-- **Melee units**: 1/80. Deadzone 0.2875 (23u), checked per axis. Smash and dash at 0.8.
-- **Specials** (doldecomp `ftCo_SpecialAir.c`): only the frame B is pressed matters. Up and down are checked first, then |x| against the side-B threshold. Your own replays show lasers at |x| ≤ 0.51 and side B at |x| ≥ 0.61.
-- **Ruleset drafts** (2024 proposal, Conch): macros banned, at most 16 notches, cardinal snap at most 6 units (about 4.3°). A button may not change the stick. Angles within 20° of an axis may be banned.
-
-## Data (not in git)
-- `data/`: profile, characters, app config, logs, backups, and the history, session, health and replay-stat JSON files.
-- `exports/`: reports and backups.
-- `bin/`: the built exe.
+- **Melee units**: `1/80` (`0.0125`). Deadzone `0.2875` (`23u`) per axis. Smash/dash `0.80` (`64u`). UCF shield drop `-54u` (`-0.675`).
+- **Specials** (doldecomp `ftCo_SpecialAir.c` & `ftFx`): Fox/Falco internal IDs `1` and `22`; Neutral-B start `341` (ground) / `344` (air); Side-B start `347` (ground) / `350` (air); side-B threshold `|x| >= 0.6`.
+- **Shield drop / spotdodge**: `GuardOn` (`178`) / `Guard` (`179`) -> `Pass` (`244`) vs `EscapeN` (`233`).
+- **L-cancel** (SmashWiki): 7-frame window before landing; digital press triggers 40-frame tech lockout while analog light press (`>= 43/255 ≈ 0.17`) or Z does not.
 
 ## Open items
-- Not tested in game yet: laser assist, steep firefox notch, automatic profile, pivot and firefox drills.
-- Ideas not built yet: replay report of accidental side Bs, notch advice from replays, a settings lock, a sound on hotkey, profile compare, daily targets and an L-cancel drill.
+- Real-hardware in-game verification on non-8BitDo controllers (Xbox Series, DualSense via DS4Windows).
+- Optional future ideas: input record & playback, two-controller support, profile diff comparison UI.
